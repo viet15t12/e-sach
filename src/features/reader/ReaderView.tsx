@@ -6,11 +6,17 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Highlighter,
+  Keyboard,
   List,
   Maximize2,
   Minimize2,
+  Redo2,
+  Search,
+  Square,
   Type,
+  Undo2,
 } from "lucide-react";
 import { AppearancePanel } from "@/features/reader/AppearancePanel";
 import type {
@@ -23,6 +29,8 @@ import type {
 import { HighlightsPanel, type ReaderPanelTab } from "@/features/reader/HighlightsPanel";
 import { HighlightToolbar } from "@/features/reader/HighlightToolbar";
 import { buildReaderCss, READER_THEMES } from "@/features/reader/readerStyles";
+import { SearchPanel, type SearchGroup } from "@/features/reader/SearchPanel";
+import { ShortcutsModal } from "@/features/reader/ShortcutsModal";
 import { TocSidebar } from "@/features/reader/TocSidebar";
 import { api, isTauriRuntime, type Highlight, type HighlightStyle, type Note } from "@/lib/api";
 import { useAppStore, type ReaderSettings } from "@/store/useAppStore";
@@ -42,11 +50,28 @@ interface ActiveSelectionPopover {
 function applyRendererSettings(view: FoliateViewElement, settings: ReaderSettings) {
   const renderer = view.renderer;
   if (!renderer) return;
+  const isFullWidth = settings.maxWidth === 0;
+  const viewWidth = view.getBoundingClientRect().width || window.innerWidth || 1200;
+
   renderer.setAttribute("flow", settings.flow);
   renderer.setAttribute("max-column-count", String(settings.columns));
-  renderer.setAttribute("max-inline-size", `${settings.maxWidth}px`);
   renderer.setAttribute("margin", `${settings.margin}px`);
-  renderer.setAttribute("gap", "5%");
+
+  if (settings.flow === "paginated" && settings.columns === 2) {
+    // In foliate-js, max-inline-size is the max width of ONE column and
+    // column count = min(maxColumnCount, ceil(containerWidth / maxInlineSize)).
+    // Use ~96% of the available pane width (split in 2) for full-width 2-page spread.
+    const targetTotal = isFullWidth
+      ? viewWidth * 0.96
+      : Math.min(Math.max(settings.maxWidth, 1100), viewWidth * 0.96);
+    const perColumn = Math.max(320, Math.floor(targetTotal / 2));
+    renderer.setAttribute("gap", "3%");
+    renderer.setAttribute("max-inline-size", `${perColumn}px`);
+  } else {
+    renderer.setAttribute("gap", isFullWidth ? "3%" : "4%");
+    renderer.setAttribute("max-inline-size", isFullWidth ? "10000px" : `${settings.maxWidth}px`);
+  }
+
   renderer.setStyles?.(buildReaderCss(settings));
 }
 
@@ -59,6 +84,16 @@ function getScreenCoordsForRange(range: Range): { x: number; y: number } {
     x: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
     y: (frameRect?.top ?? 0) + rect.top,
   };
+}
+
+function formatRemainingTime(currentLoc: number, totalLoc: number): string | null {
+  if (totalLoc <= 0 || currentLoc >= totalLoc) return null;
+  // foliate-js SectionProgress uses ~1500 bytes/location (~1 min reading)
+  const mins = Math.max(1, Math.round(totalLoc - currentLoc));
+  if (mins < 60) return `~${mins} phút còn lại`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `~${hours}g ${rem}p còn lại` : `~${hours} giờ còn lại`;
 }
 
 export function ReaderView({ bookId }: ReaderViewProps) {
@@ -94,6 +129,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const viewRef = useRef<FoliateViewElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const latestLocationRef = useRef<{ cfi: string | null; fraction: number } | null>(null);
+  const searchRunIdRef = useRef(0);
   const settingsRef = useRef(readerSettings);
   settingsRef.current = readerSettings;
   const bookHighlightsRef = useRef(bookHighlights);
@@ -107,8 +143,16 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const [chapterTitle, setChapterTitle] = useState<string>("");
   const [currentCfi, setCurrentCfi] = useState<string | null>(book?.lastCfi ?? null);
   const [fraction, setFraction] = useState<number>(book?.progressPercent ?? 0);
+  const [locationInfo, setLocationInfo] = useState<{ current: number; total: number } | null>(
+    null,
+  );
+  const [canGoBack, setCanGoBack] = useState(false);
+  const [canGoForward, setCanGoForward] = useState(false);
+
   const [showToc, setShowToc] = useState(false);
   const [showHighlights, setShowHighlights] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [panelTab, setPanelTab] = useState<ReaderPanelTab>("highlights");
   const [editingHlNoteId, setEditingHlNoteId] = useState<string | null>(null);
   const [showAppearance, setShowAppearance] = useState(false);
@@ -117,8 +161,29 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedStyle, setSelectedStyle] = useState<HighlightStyle>("highlight");
   const [popover, setPopover] = useState<ActiveSelectionPopover | null>(null);
+  const [fontSizeToast, setFontSizeToast] = useState<number | null>(null);
+  const fontSizeToastTimerRef = useRef<number | null>(null);
+  const lastWheelTurnRef = useRef<number>(0);
+  const wheelTurningRef = useRef<boolean>(false);
+  const [scrubFraction, setScrubFraction] = useState<number | null>(null);
+
+  // Full-text search state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [matchCase, setMatchCase] = useState(false);
+  const [matchWholeWords, setMatchWholeWords] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchProgress, setSearchProgress] = useState(0);
+  const [searchGroups, setSearchGroups] = useState<SearchGroup[]>([]);
+  const [activeSearchCfi, setActiveSearchCfi] = useState<string | null>(null);
 
   chapterTitleRef.current = chapterTitle;
+  const popoverRef = useRef(popover);
+  popoverRef.current = popover;
+  const selectedStyleRef = useRef(selectedStyle);
+  selectedStyleRef.current = selectedStyle;
+  const quickBookmarkRef = useRef<() => Promise<void>>(async () => {});
+  const quickHighlightRef = useRef<() => Promise<void>>(async () => {});
+
   const palette = READER_THEMES[readerSettings.theme];
 
   const syncAllAnnotations = useCallback((view: FoliateViewElement) => {
@@ -164,6 +229,70 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     [bookId, updateBookProgressLocal],
   );
 
+  // Full-text search runner
+  const runSearch = useCallback(async () => {
+    const view = viewRef.current;
+    const q = searchQuery.trim();
+    if (!view || !q) return;
+
+    const runId = ++searchRunIdRef.current;
+    setSearching(true);
+    setSearchProgress(0);
+    setSearchGroups([]);
+    setActiveSearchCfi(null);
+
+    try {
+      const gen = view.search({
+        query: q,
+        matchCase,
+        matchWholeWords,
+        draw: Overlayer.highlight,
+        drawOptions: { color: "#3b82f6" },
+      });
+
+      const collected: SearchGroup[] = [];
+      let jumpedFirst = false;
+
+      for await (const res of gen) {
+        if (searchRunIdRef.current !== runId) return;
+        if (res === "done") break;
+        if ("progress" in res) {
+          setSearchProgress(res.progress);
+        } else if ("subitems" in res && res.subitems.length > 0) {
+          collected.push({ label: res.label, subitems: res.subitems });
+          setSearchGroups([...collected]);
+          if (!jumpedFirst) {
+            jumpedFirst = true;
+            const firstCfi = res.subitems[0].cfi;
+            setActiveSearchCfi(firstCfi);
+            void view.goTo(firstCfi);
+          }
+        }
+      }
+    } catch {
+      // ignore search error on closed book
+    } finally {
+      if (searchRunIdRef.current === runId) {
+        setSearching(false);
+        setSearchProgress(1);
+      }
+    }
+  }, [searchQuery, matchCase, matchWholeWords]);
+
+  const clearSearch = useCallback(() => {
+    searchRunIdRef.current++;
+    setSearchQuery("");
+    setSearchGroups([]);
+    setActiveSearchCfi(null);
+    setSearching(false);
+    setSearchProgress(0);
+    try {
+      viewRef.current?.clearSearch();
+    } catch {
+      // ignore if book already closed
+    }
+  }, []);
+
   // Open book inside <foliate-view>
   useEffect(() => {
     const view = viewRef.current;
@@ -171,23 +300,182 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
     let cancelled = false;
 
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+    const showFontSizeFeedback = (nextSize: number) => {
+      setFontSizeToast(nextSize);
+      if (fontSizeToastTimerRef.current !== null) {
+        window.clearTimeout(fontSizeToastTimerRef.current);
+      }
+      fontSizeToastTimerRef.current = window.setTimeout(() => {
+        fontSizeToastTimerRef.current = null;
+        setFontSizeToast(null);
+      }, 900);
+    };
+
+    const handleWheel = (e: WheelEvent, fromBookDoc = false) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (e.deltaY === 0) return;
+        const delta = e.deltaY < 0 ? 1 : -1;
+        const nextSize = Math.max(13, Math.min(28, settingsRef.current.fontSize + delta));
+        if (nextSize === settingsRef.current.fontSize) return;
+        showFontSizeFeedback(nextSize);
+        void updateReaderSettings({ fontSize: nextSize });
         return;
       }
-      if (e.key === "ArrowRight" || e.key === "PageDown") {
+
+      // Plain mouse wheel turns pages in paginated mode (ignore sidebars/modals)
+      if (settingsRef.current.flow !== "paginated") return;
+      if (!fromBookDoc) {
+        const target = e.target as Node | null;
+        if (!target || !view.contains(target)) return;
+      }
+
+      const primaryDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(primaryDelta) < 4) return;
+
+      e.preventDefault();
+      const now = Date.now();
+      if (wheelTurningRef.current || now - lastWheelTurnRef.current < 180) return;
+      lastWheelTurnRef.current = now;
+      wheelTurningRef.current = true;
+      setPopover(null);
+      const navPromise = primaryDelta > 0 ? view.next() : view.prev();
+      void navPromise.finally(() => {
+        wheelTurningRef.current = false;
+      });
+    };
+
+    const handleWindowWheel = (e: WheelEvent) => handleWheel(e, false);
+    const handleDocWheel = (e: WheelEvent) => handleWheel(e, true);
+
+    const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable;
+
+      // Ctrl/Cmd+F always opens in-book search
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        setPopover(null);
-        void view.next();
-      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
-        e.preventDefault();
-        setPopover(null);
-        void view.prev();
-      } else if (e.key === "Escape") {
+        setFocusMode(false);
+        setShowHighlights(false);
+        setShowSearch(true);
+        return;
+      }
+
+      if (e.key === "Escape") {
         setFocusMode(false);
         setShowAppearance(false);
+        setShowShortcuts(false);
         setPopover(null);
+        return;
       }
+
+      if (isTyping) return;
+
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        view.history?.back();
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        view.history?.forward();
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      switch (e.key) {
+        case "ArrowRight":
+        case "PageDown":
+          e.preventDefault();
+          setPopover(null);
+          void view.goRight();
+          break;
+        case "ArrowLeft":
+        case "PageUp":
+          e.preventDefault();
+          setPopover(null);
+          void view.goLeft();
+          break;
+        case " ":
+          e.preventDefault();
+          setPopover(null);
+          if (e.shiftKey) void view.prev();
+          else void view.next();
+          break;
+        case "/":
+          e.preventDefault();
+          setFocusMode(false);
+          setShowHighlights(false);
+          setShowSearch(true);
+          break;
+        case "t":
+        case "T":
+          e.preventDefault();
+          setFocusMode(false);
+          setShowToc((v) => !v);
+          break;
+        case "n":
+        case "N":
+          e.preventDefault();
+          setFocusMode(false);
+          setShowSearch(false);
+          setShowHighlights((v) => !v);
+          break;
+        case "b":
+        case "B":
+          e.preventDefault();
+          void quickBookmarkRef.current();
+          break;
+        case "h":
+        case "H":
+          if (popoverRef.current && !popoverRef.current.existingHighlight) {
+            e.preventDefault();
+            void quickHighlightRef.current();
+          }
+          break;
+        case "f":
+        case "F":
+          e.preventDefault();
+          setFocusMode((v) => {
+            if (!v) {
+              setShowAppearance(false);
+              setShowToc(false);
+              setShowHighlights(false);
+              setShowSearch(false);
+              setPopover(null);
+            }
+            return !v;
+          });
+          break;
+        case "+":
+        case "=": {
+          e.preventDefault();
+          const nextSize = Math.min(28, settingsRef.current.fontSize + 1);
+          showFontSizeFeedback(nextSize);
+          void updateReaderSettings({ fontSize: nextSize });
+          break;
+        }
+        case "-": {
+          e.preventDefault();
+          const nextSize = Math.max(13, settingsRef.current.fontSize - 1);
+          showFontSizeFeedback(nextSize);
+          void updateReaderSettings({ fontSize: nextSize });
+          break;
+        }
+        case "?":
+          e.preventDefault();
+          setShowShortcuts((v) => !v);
+          break;
+      }
+    };
+
+    const handleHistoryChange = () => {
+      setCanGoBack(Boolean(view.history?.canGoBack));
+      setCanGoForward(Boolean(view.history?.canGoForward));
     };
 
     const handleRelocate = (e: Event) => {
@@ -199,6 +487,15 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       setCurrentCfi(nextCfi);
       setActiveHref(detail.tocItem?.href ?? null);
       setChapterTitle(detail.tocItem?.label?.trim() ?? "");
+      if (
+        typeof detail.location?.current === "number" &&
+        typeof detail.location?.total === "number"
+      ) {
+        setLocationInfo({
+          current: detail.location.current + 1,
+          total: detail.location.total,
+        });
+      }
       setPopover(null);
       scheduleProgressSave(nextCfi, nextFraction);
     };
@@ -244,6 +541,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       if (!doc || typeof index !== "number") return;
 
       doc.addEventListener("keydown", handleKey);
+      doc.addEventListener("wheel", handleDocWheel, { passive: false, capture: true });
 
       const handleSelection = () => {
         const sel = doc.getSelection();
@@ -282,7 +580,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     view.addEventListener("draw-annotation", handleDrawAnnotation);
     view.addEventListener("create-overlay", handleCreateOverlay);
     view.addEventListener("show-annotation", handleShowAnnotation);
+    view.history?.addEventListener("index-change", handleHistoryChange);
     window.addEventListener("keydown", handleKey);
+    window.addEventListener("wheel", handleWindowWheel, { passive: false, capture: true });
 
     async function loadBook() {
       setLoading(true);
@@ -324,6 +624,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
         if (!cancelled) {
           syncAllAnnotations(view!);
+          handleHistoryChange();
           setLoading(false);
         }
       } catch (err) {
@@ -338,20 +639,34 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
     return () => {
       cancelled = true;
+      searchRunIdRef.current++;
       view.removeEventListener("relocate", handleRelocate);
       view.removeEventListener("load", handleLoad);
       view.removeEventListener("draw-annotation", handleDrawAnnotation);
       view.removeEventListener("create-overlay", handleCreateOverlay);
       view.removeEventListener("show-annotation", handleShowAnnotation);
+      view.history?.removeEventListener("index-change", handleHistoryChange);
       window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("wheel", handleWindowWheel, { capture: true });
+      if (fontSizeToastTimerRef.current !== null) {
+        window.clearTimeout(fontSizeToastTimerRef.current);
+      }
       void flushProgress();
       try {
+        view.clearSearch();
         view.close();
       } catch {
         // ignore close errors
       }
     };
-  }, [bookId, consumePendingJumpCfi, flushProgress, scheduleProgressSave, syncAllAnnotations]);
+  }, [
+    bookId,
+    consumePendingJumpCfi,
+    flushProgress,
+    scheduleProgressSave,
+    syncAllAnnotations,
+    updateReaderSettings,
+  ]);
 
   // Apply live theme/font/layout changes without reloading the book
   useEffect(() => {
@@ -359,6 +674,20 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     if (!view || !view.renderer) return;
     applyRendererSettings(view, readerSettings);
   }, [readerSettings]);
+
+  // Recalculate layout width whenever the reader container resizes (window or sidebars)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const observer = new ResizeObserver(() => {
+      if (!view.renderer) return;
+      if (settingsRef.current.flow === "paginated" && settingsRef.current.columns === 2) {
+        applyRendererSettings(view, settingsRef.current);
+      }
+    });
+    observer.observe(view);
+    return () => observer.disconnect();
+  }, []);
 
   const handleBack = async () => {
     await flushProgress();
@@ -370,8 +699,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     void viewRef.current?.goTo(href);
   };
 
-  const handleSliderChange = (value: number) => {
+  const commitSliderSeek = (value: number) => {
     setFraction(value);
+    setScrubFraction(null);
     void viewRef.current?.goToFraction(value);
   };
 
@@ -479,12 +809,13 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       target = created;
     }
     setPopover(null);
+    setShowSearch(false);
     setPanelTab("highlights");
     setEditingHlNoteId(target.id);
     setShowHighlights(true);
   };
 
-  const handleQuickBookmark = async () => {
+  const handleQuickBookmark = useCallback(async () => {
     if (!currentCfi) return;
     const existing = bookNotes.find((n) => n.type === "bookmark" && n.cfi === currentCfi);
     if (existing) {
@@ -499,6 +830,30 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       title: chapterTitle || `Vị trí ${Math.round(fraction * 100)}%`,
       bodyMd: "",
     });
+  }, [bookId, bookNotes, chapterTitle, createNote, currentCfi, deleteNote, fraction]);
+
+  quickBookmarkRef.current = handleQuickBookmark;
+  quickHighlightRef.current = async () => {
+    const current = popoverRef.current;
+    if (!current || current.existingHighlight || !viewRef.current) return;
+    const defaultColor = colorLabelsRef.current[0]?.color ?? "yellow";
+    const created = await createHighlight({
+      bookId,
+      cfiRange: current.cfiRange,
+      quote: current.quote,
+      chapter: chapterTitleRef.current || null,
+      color: defaultColor,
+      style: selectedStyleRef.current,
+    });
+    if (created) {
+      void viewRef.current.addAnnotation({
+        value: created.cfiRange,
+        color: created.color,
+        style: created.style,
+        id: created.id,
+      });
+    }
+    setPopover(null);
   };
 
   const handleSaveHighlightNote = async (
@@ -529,7 +884,11 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     currentCfi && bookNotes.some((n) => n.type === "bookmark" && n.cfi === currentCfi),
   );
 
-  const pctDisplay = Math.round(fraction * 100);
+  const displayFraction = scrubFraction ?? fraction;
+  const pctDisplay = Math.round(displayFraction * 100);
+  const remainingText = locationInfo
+    ? formatRemainingTime(locationInfo.current, locationInfo.total)
+    : null;
 
   return (
     <div
@@ -546,7 +905,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           }}
           className="z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b px-3"
         >
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => void handleBack()}
@@ -558,6 +917,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
             <button
               type="button"
+              title="Mục lục (T)"
               aria-label="Mục lục"
               onClick={() => setShowToc((v) => !v)}
               className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
@@ -566,6 +926,31 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             >
               <List className="h-4 w-4" />
             </button>
+
+            {(canGoBack || canGoForward) && (
+              <div className="hidden sm:flex items-center gap-0.5 ml-0.5">
+                <button
+                  type="button"
+                  title="Quay lại vị trí trước (Alt+←)"
+                  aria-label="Quay lại"
+                  disabled={!canGoBack}
+                  onClick={() => viewRef.current?.history?.back()}
+                  className="rounded-md p-1.5 hover:bg-black/5 disabled:opacity-30 dark:hover:bg-white/10"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Tiến tới vị trí sau (Alt+→)"
+                  aria-label="Tiến tới"
+                  disabled={!canGoForward}
+                  onClick={() => viewRef.current?.history?.forward()}
+                  className="rounded-md p-1.5 hover:bg-black/5 disabled:opacity-30 dark:hover:bg-white/10"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="ml-1 min-w-0">
               <p className="truncate text-sm font-medium">
@@ -585,7 +970,25 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              title={isCurrentBookmarked ? "Bỏ bookmark vị trí này" : "Đánh dấu vị trí này"}
+              title="Tìm trong sách (Ctrl+F)"
+              aria-label="Tìm trong sách"
+              onClick={() => {
+                setShowHighlights(false);
+                setShowSearch((v) => {
+                  if (v) clearSearch();
+                  return !v;
+                });
+              }}
+              className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
+                showSearch ? "bg-black/10 dark:bg-white/15" : ""
+              }`}
+            >
+              <Search className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              title={isCurrentBookmarked ? "Bỏ bookmark (B)" : "Đánh dấu vị trí này (B)"}
               aria-label="Bookmark"
               onClick={() => void handleQuickBookmark()}
               className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
@@ -597,8 +1000,12 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
             <button
               type="button"
+              title="Highlight & Ghi chú (N)"
               aria-label="Danh sách highlight và ghi chú"
-              onClick={() => setShowHighlights((v) => !v)}
+              onClick={() => {
+                setShowSearch(false);
+                setShowHighlights((v) => !v);
+              }}
               className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 ${
                 showHighlights ? "bg-black/10 dark:bg-white/15" : ""
               }`}
@@ -611,6 +1018,36 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
             <button
               type="button"
+              title={
+                readerSettings.flow === "paginated" && readerSettings.columns === 2
+                  ? "Chuyển về 1 trang"
+                  : "Đọc chia 2 trang"
+              }
+              aria-label="Chuyển 1 trang / 2 trang"
+              onClick={() => {
+                const isTwoCol =
+                  readerSettings.flow === "paginated" && readerSettings.columns === 2;
+                void updateReaderSettings({
+                  flow: "paginated",
+                  columns: isTwoCol ? 1 : 2,
+                });
+              }}
+              className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
+                readerSettings.flow === "paginated" && readerSettings.columns === 2
+                  ? "bg-black/10 dark:bg-white/15"
+                  : ""
+              }`}
+            >
+              {readerSettings.flow === "paginated" && readerSettings.columns === 2 ? (
+                <Columns2 className="h-4 w-4" />
+              ) : (
+                <Square className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              title="Tuỳ chỉnh giao diện đọc"
               aria-label="Tuỳ chỉnh giao diện đọc"
               onClick={() => setShowAppearance((v) => !v)}
               className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
@@ -622,11 +1059,23 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
             <button
               type="button"
+              title="Phím tắt (?)"
+              aria-label="Phím tắt"
+              onClick={() => setShowShortcuts(true)}
+              className="rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <Keyboard className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              title="Chế độ tập trung (F)"
               aria-label="Chế độ tập trung"
               onClick={() => {
                 setShowAppearance(false);
                 setShowToc(false);
                 setShowHighlights(false);
+                setShowSearch(false);
                 setPopover(null);
                 setFocusMode(true);
               }}
@@ -638,10 +1087,25 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         </header>
       )}
 
+      {/* Font size feedback toast */}
+      {fontSizeToast !== null && (
+        <div
+          style={{
+            backgroundColor: palette.surface,
+            borderColor: palette.border,
+            color: palette.fg,
+          }}
+          className="pointer-events-none fixed bottom-16 left-1/2 z-40 -translate-x-1/2 rounded-full border px-3.5 py-1 text-xs font-medium shadow-md tabular-nums"
+        >
+          Cỡ chữ: {fontSizeToast}px
+        </div>
+      )}
+
       {/* Restore button in focus mode */}
       {focusMode && (
         <button
           type="button"
+          title="Thoát chế độ tập trung (Esc hoặc F)"
           aria-label="Thoát chế độ tập trung"
           onClick={() => setFocusMode(false)}
           style={{
@@ -661,6 +1125,18 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           settings={readerSettings}
           onChange={(patch) => void updateReaderSettings(patch)}
           onClose={() => setShowAppearance(false)}
+          style={{
+            backgroundColor: palette.surface,
+            borderColor: palette.border,
+            color: palette.fg,
+          }}
+        />
+      )}
+
+      {/* Keyboard Shortcuts Modal */}
+      {showShortcuts && (
+        <ShortcutsModal
+          onClose={() => setShowShortcuts(false)}
           style={{
             backgroundColor: palette.surface,
             borderColor: palette.border,
@@ -695,7 +1171,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         />
       )}
 
-      {/* Main Content Area: TOC Sidebar + Foliate View + Highlights Panel */}
+      {/* Main Content Area: TOC Sidebar + Foliate View + Search/Highlights Panel */}
       <div className="relative flex flex-1 overflow-hidden">
         {showToc && !focusMode && (
           <TocSidebar
@@ -738,6 +1214,36 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             className="block h-full w-full"
           />
         </div>
+
+        {showSearch && !focusMode && (
+          <SearchPanel
+            query={searchQuery}
+            matchCase={matchCase}
+            matchWholeWords={matchWholeWords}
+            searching={searching}
+            progress={searchProgress}
+            groups={searchGroups}
+            activeCfi={activeSearchCfi}
+            onQueryChange={setSearchQuery}
+            onToggleMatchCase={() => setMatchCase((v) => !v)}
+            onToggleMatchWholeWords={() => setMatchWholeWords((v) => !v)}
+            onSubmitSearch={() => void runSearch()}
+            onClearSearch={clearSearch}
+            onSelectMatch={(cfi) => {
+              setActiveSearchCfi(cfi);
+              void viewRef.current?.goTo(cfi);
+            }}
+            onClose={() => {
+              clearSearch();
+              setShowSearch(false);
+            }}
+            style={{
+              backgroundColor: palette.surface,
+              borderColor: palette.border,
+              color: palette.fg,
+            }}
+          />
+        )}
 
         {showHighlights && !focusMode && (
           <HighlightsPanel
@@ -807,8 +1313,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         >
           <button
             type="button"
+            title="Trang trước (←)"
             aria-label="Trang trước"
-            onClick={() => void viewRef.current?.prev()}
+            onClick={() => void viewRef.current?.goLeft()}
             className="rounded p-1.5 hover:bg-black/5 dark:hover:bg-white/10"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -819,23 +1326,45 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             min={0}
             max={1}
             step={0.001}
-            value={fraction}
-            onChange={(e) => handleSliderChange(Number(e.target.value))}
+            value={displayFraction}
+            onChange={(e) => setScrubFraction(Number(e.target.value))}
+            onPointerUp={(e) => commitSliderSeek(Number(e.currentTarget.value))}
+            onMouseUp={(e) => commitSliderSeek(Number(e.currentTarget.value))}
+            onTouchEnd={(e) => commitSliderSeek(Number(e.currentTarget.value))}
+            onKeyUp={(e) => {
+              if (
+                e.key === "ArrowLeft" ||
+                e.key === "ArrowRight" ||
+                e.key === "Home" ||
+                e.key === "End"
+              ) {
+                commitSliderSeek(Number(e.currentTarget.value));
+              }
+            }}
             aria-label="Tiến độ đọc"
-            className="h-1.5 flex-1 cursor-pointer accent-current"
+            className="h-1.5 flex-1 cursor-pointer accent-orange-500"
           />
 
-          <span
+          <div
             style={{ color: palette.muted }}
-            className="w-11 text-right text-xs tabular-nums"
+            className="flex shrink-0 items-center gap-2 text-xs tabular-nums"
           >
-            {pctDisplay}%
-          </span>
+            <span>{pctDisplay}%</span>
+            {locationInfo && (
+              <span className="hidden sm:inline opacity-80">
+                · {locationInfo.current}/{locationInfo.total}
+              </span>
+            )}
+            {remainingText && (
+              <span className="hidden md:inline opacity-80">· {remainingText}</span>
+            )}
+          </div>
 
           <button
             type="button"
+            title="Trang sau (→)"
             aria-label="Trang sau"
-            onClick={() => void viewRef.current?.next()}
+            onClick={() => void viewRef.current?.goRight()}
             className="rounded p-1.5 hover:bg-black/5 dark:hover:bg-white/10"
           >
             <ChevronRight className="h-4 w-4" />

@@ -35,6 +35,7 @@ export function LibraryView() {
   const importing = useAppStore((s) => s.importing);
   const importPaths = useAppStore((s) => s.importPaths);
   const deleteBook = useAppStore((s) => s.deleteBook);
+  const updateBookStatus = useAppStore((s) => s.updateBookStatus);
   const openBook = useAppStore((s) => s.openBook);
 
   const [query, setQuery] = useState("");
@@ -269,6 +270,7 @@ export function LibraryView() {
               key={book.id}
               book={book}
               onOpen={() => void openBook(book.id)}
+              onChangeStatus={(status) => void updateBookStatus(book.id, status)}
               onDelete={(e) => void handleDelete(e, book)}
             />
           ))}
@@ -280,6 +282,7 @@ export function LibraryView() {
               key={book.id}
               book={book}
               onOpen={() => void openBook(book.id)}
+              onChangeStatus={(status) => void updateBookStatus(book.id, status)}
               onDelete={(e) => void handleDelete(e, book)}
             />
           ))}
@@ -292,10 +295,12 @@ export function LibraryView() {
 function BookGridCard({
   book,
   onOpen,
+  onChangeStatus,
   onDelete,
 }: {
   book: Book;
   onOpen: () => void;
+  onChangeStatus: (status: BookStatus) => void;
   onDelete: (e: React.MouseEvent) => void;
 }) {
   const coverUrl = resolveCoverUrl(book.coverPath);
@@ -357,8 +362,21 @@ function BookGridCard({
           {book.author ?? "Không rõ tác giả"}
         </p>
         <div className="mt-auto flex items-center justify-between pt-2 text-[11px] text-muted-foreground">
-          <span>{STATUS_LABELS[book.status]}</span>
-          <span>{pct}%</span>
+          <select
+            value={book.status}
+            aria-label="Trạng thái đọc"
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              e.stopPropagation();
+              onChangeStatus(e.target.value as BookStatus);
+            }}
+            className="rounded bg-transparent py-0.5 text-[11px] outline-none hover:text-foreground cursor-pointer"
+          >
+            <option value="unread">Chưa đọc</option>
+            <option value="reading">Đang đọc</option>
+            <option value="finished">Đã đọc</option>
+          </select>
+          <span className="tabular-nums">{pct}%</span>
         </div>
       </div>
     </div>
@@ -368,10 +386,12 @@ function BookGridCard({
 function BookListRow({
   book,
   onOpen,
+  onChangeStatus,
   onDelete,
 }: {
   book: Book;
   onOpen: () => void;
+  onChangeStatus: (status: BookStatus) => void;
   onDelete: (e: React.MouseEvent) => void;
 }) {
   const coverUrl = resolveCoverUrl(book.coverPath);
@@ -413,7 +433,20 @@ function BookListRow({
       </div>
 
       <div className="flex items-center gap-4 text-xs text-muted-foreground">
-        <span className="hidden sm:inline">{STATUS_LABELS[book.status]}</span>
+        <select
+          value={book.status}
+          aria-label="Trạng thái đọc"
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            e.stopPropagation();
+            onChangeStatus(e.target.value as BookStatus);
+          }}
+          className="hidden sm:inline rounded border border-input bg-background px-2 py-1 text-xs outline-none cursor-pointer"
+        >
+          <option value="unread">Chưa đọc</option>
+          <option value="reading">Đang đọc</option>
+          <option value="finished">Đã đọc</option>
+        </select>
         <div className="flex items-center gap-2">
           <div className="h-1.5 w-20 overflow-hidden rounded-full bg-secondary">
             <div className="h-full bg-primary" style={{ width: `${pct}%` }} />

@@ -18,7 +18,7 @@ import {
 } from "@/lib/api";
 
 export type NavSection = "library" | "notes" | "settings";
-export type ThemeMode = "light" | "dark";
+export type ThemeMode = "light" | "dark" | "system";
 export type ReaderTheme = "light" | "dark" | "sepia";
 export type ReaderFlow = "paginated" | "scrolled";
 export type ReaderFontFamily = "serif" | "sans" | "mono" | "system";
@@ -43,8 +43,8 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fontFamily: "serif",
   fontSize: 18,
   lineHeight: 1.65,
-  margin: 48,
-  maxWidth: 740,
+  margin: 28,
+  maxWidth: 0, // 0 = full width (fills available reader viewport)
   textAlign: "left",
 };
 
@@ -89,15 +89,24 @@ interface AppState {
   clearError: () => void;
 }
 
-function applyThemeClass(theme: ThemeMode) {
+export function applyThemeClass(theme: ThemeMode) {
   if (typeof document === "undefined") return;
-  document.documentElement.classList.toggle("dark", theme === "dark");
+  const isDark =
+    theme === "dark" ||
+    (theme === "system" &&
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", isDark);
 }
 
 function parseReaderSettings(raw: string | undefined): ReaderSettings {
   if (!raw) return DEFAULT_READER_SETTINGS;
   try {
     const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
+    // Upgrade legacy narrow 740px default to full-width (0)
+    if (parsed.maxWidth === 740) {
+      parsed.maxWidth = 0;
+    }
     return { ...DEFAULT_READER_SETTINGS, ...parsed };
   } catch {
     return DEFAULT_READER_SETTINGS;
@@ -177,7 +186,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]);
 
       const savedTheme = settings.find((s) => s.key === "theme")?.value;
-      const theme: ThemeMode = savedTheme === "dark" ? "dark" : "light";
+      const theme: ThemeMode =
+        savedTheme === "dark" || savedTheme === "light" || savedTheme === "system"
+          ? savedTheme
+          : "system";
       applyThemeClass(theme);
 
       const readerSettings = parseReaderSettings(

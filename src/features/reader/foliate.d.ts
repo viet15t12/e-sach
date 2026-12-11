@@ -63,11 +63,35 @@ export interface FoliateRelocateDetail {
   };
 }
 
+export interface FoliateSearchExcerpt {
+  pre: string;
+  match: string;
+  post: string;
+}
+
+export interface FoliateSearchSubitem {
+  cfi: string;
+  excerpt: FoliateSearchExcerpt;
+}
+
+export type FoliateSearchYield =
+  | "done"
+  | { progress: number }
+  | { label: string; subitems: FoliateSearchSubitem[] };
+
+export interface FoliateHistory extends EventTarget {
+  canGoBack: boolean;
+  canGoForward: boolean;
+  back(): void;
+  forward(): void;
+}
+
 export interface FoliateViewElement extends HTMLElement {
   book: FoliateBook | null;
   renderer: FoliateRenderer | null;
   isFixedLayout: boolean;
   lastLocation: FoliateRelocateDetail | null;
+  history: FoliateHistory;
   open(book: File | string): Promise<void>;
   close(): void;
   init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
@@ -75,12 +99,26 @@ export interface FoliateViewElement extends HTMLElement {
   goToFraction(fraction: number): Promise<unknown>;
   prev(distance?: number): Promise<void>;
   next(distance?: number): Promise<void>;
+  goLeft(): Promise<void>;
+  goRight(): Promise<void>;
   getCFI(index: number, range: Range): string;
   addAnnotation(
     annotation: FoliateAnnotation,
     remove?: boolean,
   ): Promise<{ index: number; label: string } | undefined>;
   deleteAnnotation(annotation: FoliateAnnotation): Promise<unknown>;
+  search(opts: {
+    query: string;
+    matchCase?: boolean;
+    matchWholeWords?: boolean;
+    matchDiacritics?: boolean;
+    draw?: (
+      rects: DOMRectList | DOMRect[],
+      options?: { color?: string; width?: number },
+    ) => SVGElement;
+    drawOptions?: { color?: string; width?: number };
+  }): AsyncGenerator<FoliateSearchYield, void, unknown>;
+  clearSearch(): void;
 }
 
 declare global {

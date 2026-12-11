@@ -1,6 +1,12 @@
-import { CloudOff, Database, Moon, Sun } from "lucide-react";
+import { CloudOff, Database, Monitor, Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useAppStore } from "@/store/useAppStore";
+import { useAppStore, type ThemeMode } from "@/store/useAppStore";
+
+const THEME_OPTIONS: { id: ThemeMode; label: string; icon: typeof Sun }[] = [
+  { id: "light", label: "Sáng", icon: Sun },
+  { id: "dark", label: "Tối", icon: Moon },
+  { id: "system", label: "Hệ thống", icon: Monitor },
+];
 
 export function SettingsView() {
   const theme = useAppStore((s) => s.theme);
@@ -17,19 +23,26 @@ export function SettingsView() {
       </div>
 
       <div className="rounded-lg border bg-card p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="font-medium">Giao diện</p>
-            <p className="text-sm text-muted-foreground">Chuyển đổi sáng / tối (lưu vào SQLite)</p>
+            <p className="font-medium">Giao diện ứng dụng</p>
+            <p className="text-sm text-muted-foreground">
+              Chọn Sáng, Tối hoặc tự động theo giao diện hệ thống (lưu vào SQLite)
+            </p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void setTheme(theme === "dark" ? "light" : "dark")}
-          >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            <span>{theme === "dark" ? "Chế độ sáng" : "Chế độ tối"}</span>
-          </Button>
+          <div className="flex items-center gap-1.5">
+            {THEME_OPTIONS.map(({ id, label, icon: Icon }) => (
+              <Button
+                key={id}
+                variant={theme === id ? "default" : "outline"}
+                size="sm"
+                onClick={() => void setTheme(id)}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </Button>
+            ))}
+          </div>
         </div>
       </div>
 

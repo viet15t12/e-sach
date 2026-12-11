@@ -87,28 +87,30 @@ export function AppearancePanel({
           </button>
         </div>
 
-        {settings.flow === "paginated" && (
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => onChange({ columns: 1 })}
-              className={`rounded-md border px-2 py-1.5 text-xs font-medium ${
-                settings.columns === 1 ? "ring-2 ring-blue-500" : "opacity-75"
-              }`}
-            >
-              1 trang
-            </button>
-            <button
-              type="button"
-              onClick={() => onChange({ columns: 2 })}
-              className={`rounded-md border px-2 py-1.5 text-xs font-medium ${
-                settings.columns === 2 ? "ring-2 ring-blue-500" : "opacity-75"
-              }`}
-            >
-              2 trang
-            </button>
-          </div>
-        )}
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => onChange({ flow: "paginated", columns: 1 })}
+            className={`rounded-md border px-2 py-1.5 text-xs font-medium ${
+              settings.flow === "paginated" && settings.columns === 1
+                ? "ring-2 ring-blue-500"
+                : "opacity-75"
+            }`}
+          >
+            1 trang
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange({ flow: "paginated", columns: 2 })}
+            className={`rounded-md border px-2 py-1.5 text-xs font-medium ${
+              settings.flow === "paginated" && settings.columns === 2
+                ? "ring-2 ring-blue-500"
+                : "opacity-75"
+            }`}
+          >
+            2 trang (chia đôi)
+          </button>
+        </div>
       </div>
 
       {/* Font family */}
@@ -189,26 +191,65 @@ export function AppearancePanel({
       </div>
 
       {/* Column width */}
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium opacity-75">Độ rộng cột</span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            aria-label="Thu hẹp cột"
-            onClick={() => onChange({ maxWidth: Math.max(560, settings.maxWidth - 40) })}
-            className="rounded border p-1 hover:bg-black/5"
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
-          <span className="w-11 text-center text-xs tabular-nums">{settings.maxWidth}</span>
-          <button
-            type="button"
-            aria-label="Mở rộng cột"
-            onClick={() => onChange({ maxWidth: Math.min(980, settings.maxWidth + 40) })}
-            className="rounded border p-1 hover:bg-black/5"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium opacity-75">Độ rộng vùng đọc</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="Thu hẹp cột"
+              onClick={() =>
+                onChange({
+                  maxWidth:
+                    settings.maxWidth === 0
+                      ? 1440
+                      : Math.max(560, settings.maxWidth - 80),
+                })
+              }
+              className="rounded border p-1 hover:bg-black/5"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <span className="w-12 text-center text-xs tabular-nums">
+              {settings.maxWidth === 0 ? "100%" : `${settings.maxWidth}px`}
+            </span>
+            <button
+              type="button"
+              aria-label="Mở rộng cột"
+              onClick={() =>
+                onChange({
+                  maxWidth:
+                    settings.maxWidth === 0
+                      ? 0
+                      : settings.maxWidth >= 1600
+                        ? 0
+                        : settings.maxWidth + 80,
+                })
+              }
+              className="rounded border p-1 hover:bg-black/5"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-4 gap-1.5">
+          {[
+            { label: "Vừa", value: 960 },
+            { label: "Rộng", value: 1280 },
+            { label: "Rất rộng", value: 1520 },
+            { label: "Toàn bộ", value: 0 },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => onChange({ maxWidth: preset.value })}
+              className={`rounded-md border px-1.5 py-1 text-[11px] font-medium ${
+                settings.maxWidth === preset.value ? "ring-2 ring-blue-500" : "opacity-75"
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
         </div>
       </div>
 

@@ -65,10 +65,10 @@ function TocList({
               type="button"
               onClick={() => onSelect(item.href)}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
-              className={`w-full rounded px-2 py-1.5 text-left text-sm transition-colors ${
+              className={`w-full rounded-md border-l-2 px-2 py-1.5 text-left text-sm transition-colors ${
                 isActive
-                  ? "bg-black/10 font-semibold dark:bg-white/15"
-                  : "opacity-85 hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                  ? "border-orange-500 bg-orange-500/15 font-semibold text-orange-600 dark:text-orange-400"
+                  : "border-transparent opacity-85 hover:border-orange-400 hover:bg-orange-500/15 hover:text-orange-600 hover:opacity-100 dark:hover:text-orange-400"
               }`}
             >
               <span className="line-clamp-2">{item.label.trim() || "Chương"}</span>

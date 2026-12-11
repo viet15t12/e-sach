@@ -83,12 +83,24 @@ body {
   background: ${palette.bg} !important;
   color: ${palette.fg} !important;
   font-family: ${fontStack} !important;
+  font-size: ${settings.fontSize}px !important;
+  line-height: ${settings.lineHeight} !important;
+  text-align: ${settings.textAlign} !important;
+  max-width: none !important;
+}
+p, li, blockquote, dd, dt, td, th {
+  font-family: ${fontStack} !important;
+  font-size: ${settings.fontSize}px !important;
   line-height: ${settings.lineHeight} !important;
   text-align: ${settings.textAlign} !important;
 }
-p, li, blockquote, dd {
-  line-height: ${settings.lineHeight} !important;
-  text-align: ${settings.textAlign} !important;
+p span, li span, blockquote span {
+  font-size: inherit !important;
+  line-height: inherit !important;
+}
+h1, h2, h3, h4, h5, h6 {
+  font-family: ${fontStack} !important;
+  color: ${palette.fg} !important;
 }
 a:link, a:visited {
   color: ${palette.link} !important;

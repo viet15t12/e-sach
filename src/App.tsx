@@ -1,11 +1,16 @@
 import { useEffect } from "react";
-import { BookMarked, Library, Moon, Settings, Sun } from "lucide-react";
+import { BookMarked, Library, Monitor, Moon, Settings, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LibraryView } from "@/features/library/LibraryView";
 import { NotesView } from "@/features/notes/NotesView";
 import { ReaderView } from "@/features/reader/ReaderView";
 import { SettingsView } from "@/features/settings/SettingsView";
-import { useAppStore, type NavSection } from "@/store/useAppStore";
+import {
+  applyThemeClass,
+  useAppStore,
+  type NavSection,
+  type ThemeMode,
+} from "@/store/useAppStore";
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Library }[] = [
   { id: "library", label: "Thư viện", icon: Library },
@@ -27,6 +32,20 @@ export default function App() {
     void bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (theme !== "system" || typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => applyThemeClass("system");
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [theme]);
+
+  const cycleTheme = () => {
+    const order: ThemeMode[] = ["light", "dark", "system"];
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    void setTheme(next);
+  };
+
   if (activeBookId) {
     return <ReaderView bookId={activeBookId} />;
   }
@@ -39,10 +58,17 @@ export default function App() {
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Đổi giao diện sáng/tối"
-            onClick={() => void setTheme(theme === "dark" ? "light" : "dark")}
+            title={`Giao diện: ${theme === "light" ? "Sáng" : theme === "dark" ? "Tối" : "Theo hệ thống"}`}
+            aria-label="Đổi giao diện sáng/tối/hệ thống"
+            onClick={cycleTheme}
           >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {theme === "dark" ? (
+              <Moon className="h-4 w-4" />
+            ) : theme === "light" ? (
+              <Sun className="h-4 w-4" />
+            ) : (
+              <Monitor className="h-4 w-4" />
+            )}
           </Button>
         </div>
 
@@ -61,7 +87,7 @@ export default function App() {
         </nav>
 
         <div className="border-t px-2 pt-3 text-xs text-muted-foreground">
-          M3 · Ghi chú, Bookmark &amp; Tag
+          M4 · Bản dùng thật offline
         </div>
       </aside>
 
