@@ -1,6 +1,6 @@
 [package]
 name = "e-sach"
-version = "1.0.1"
+version = "1.0.2"
 description = "E-Sách - Desktop EPUB Reader"
 authors = ["E-Sách"]
 edition = "2021"
