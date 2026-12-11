@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager, State};
 
+use crate::backup::{self, BackupExportResult, BackupImportResult};
 use crate::db::models::{
     AppInfo, Book, Category, ColorLabel, CreateCategoryInput, CreateHighlightInput,
     CreateNoteInput, Highlight, ImportResult, Note, ReadingProgress, SettingEntry, Tag,
@@ -125,6 +126,28 @@ pub fn export_notes(
     let content = db.export_notes_content(book_id.as_deref(), &format)?;
     std::fs::write(&output_path, &content)?;
     Ok(output_path)
+}
+
+#[tauri::command]
+pub fn export_backup(
+    db: State<'_, Database>,
+    output_path: String,
+    include_epubs: bool,
+) -> AppResult<BackupExportResult> {
+    backup::export_backup_zip(&db, std::path::Path::new(&output_path), include_epubs)
+}
+
+#[tauri::command]
+pub fn import_backup(
+    app: AppHandle,
+    db: State<'_, Database>,
+    input_path: String,
+) -> AppResult<BackupImportResult> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+    backup::import_backup_zip(&db, std::path::Path::new(&input_path), &app_data_dir)
 }
 
 #[tauri::command]

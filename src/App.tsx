@@ -87,7 +87,7 @@ export default function App() {
         </nav>
 
         <div className="border-t px-2 pt-3 text-xs text-muted-foreground">
-          M4 · Bản dùng thật offline
+          E-Sách · v1.0.0
         </div>
       </aside>
 

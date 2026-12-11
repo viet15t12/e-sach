@@ -61,6 +61,10 @@ impl Database {
         self.path.to_string_lossy().to_string()
     }
 
+    pub fn lock_conn_pub(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
+        self.lock_conn()
+    }
+
     fn lock_conn(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()

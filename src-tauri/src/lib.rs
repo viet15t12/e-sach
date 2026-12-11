@@ -40,6 +40,8 @@ pub fn run() {
             commands::list_tags,
             commands::set_item_tags,
             commands::export_notes,
+            commands::export_backup,
+            commands::import_backup,
             commands::list_books,
             commands::list_categories,
             commands::create_category,

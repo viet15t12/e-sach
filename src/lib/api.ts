@@ -146,6 +146,23 @@ export interface Tag {
 
 export type ExportFormat = "markdown" | "html" | "json";
 
+export interface BackupExportResult {
+  outputPath: string;
+  booksCount: number;
+  highlightsCount: number;
+  notesCount: number;
+  epubsIncluded: number;
+}
+
+export interface BackupImportResult {
+  booksImported: number;
+  booksMatched: number;
+  highlightsMerged: number;
+  notesMerged: number;
+  categoriesMerged: number;
+  progressMerged: number;
+}
+
 export interface SettingEntry {
   key: string;
   value: string;
@@ -219,6 +236,27 @@ export const api = {
     const selected = await saveDialog({
       defaultPath: `${defaultName}.${ext}`,
       filters: [{ name, extensions: [ext] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  // Backup / Restore (.zip)
+  exportBackup: (outputPath: string, includeEpubs: boolean): Promise<BackupExportResult> =>
+    invoke<BackupExportResult>("export_backup", { outputPath, includeEpubs }),
+  importBackup: (inputPath: string): Promise<BackupImportResult> =>
+    invoke<BackupImportResult>("import_backup", { inputPath }),
+  pickBackupSavePath: async (): Promise<string | null> => {
+    const date = new Date().toISOString().slice(0, 10);
+    const selected = await saveDialog({
+      defaultPath: `esach-backup-${date}.zip`,
+      filters: [{ name: "E-Sách Backup", extensions: ["zip"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+  pickBackupOpenPath: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      multiple: false,
+      filters: [{ name: "E-Sách Backup", extensions: ["zip"] }],
     });
     return typeof selected === "string" ? selected : null;
   },
