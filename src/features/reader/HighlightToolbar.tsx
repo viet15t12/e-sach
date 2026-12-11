@@ -1,4 +1,4 @@
-import { Copy, Highlighter, Trash2, Underline, Waves, X } from "lucide-react";
+import { Copy, Highlighter, StickyNote, Trash2, Underline, Waves, X } from "lucide-react";
 import type { ColorLabel, Highlight, HighlightStyle } from "@/lib/api";
 
 interface HighlightToolbarProps {
@@ -10,6 +10,7 @@ interface HighlightToolbarProps {
   quote?: string;
   onSelectStyle: (style: HighlightStyle) => void;
   onPickColor: (color: string) => void;
+  onOpenNote?: () => void;
   onDelete?: () => void;
   onClose: () => void;
   style?: React.CSSProperties;
@@ -30,6 +31,7 @@ export function HighlightToolbar({
   quote,
   onSelectStyle,
   onPickColor,
+  onOpenNote,
   onDelete,
   onClose,
   style,
@@ -101,6 +103,18 @@ export function HighlightToolbar({
         ))}
 
         <div className="mx-1 h-4 w-px bg-current opacity-15" />
+
+        {onOpenNote && (
+          <button
+            type="button"
+            title="Thêm / sửa ghi chú"
+            aria-label="Thêm ghi chú cho đoạn này"
+            onClick={onOpenNote}
+            className="rounded p-1 opacity-80 hover:opacity-100"
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+          </button>
+        )}
 
         <button
           type="button"

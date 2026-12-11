@@ -68,6 +68,7 @@ pub struct Highlight {
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
     pub device_id: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -87,6 +88,56 @@ pub struct UpdateHighlightInput {
     pub id: String,
     pub color: Option<String>,
     pub style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: String,
+    pub book_id: String,
+    #[serde(rename = "type")]
+    pub note_type: String,
+    pub highlight_id: Option<String>,
+    pub cfi: Option<String>,
+    pub chapter: Option<String>,
+    pub title: Option<String>,
+    pub body_md: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub device_id: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNoteInput {
+    pub book_id: String,
+    #[serde(rename = "type")]
+    pub note_type: String,
+    pub highlight_id: Option<String>,
+    pub cfi: Option<String>,
+    pub chapter: Option<String>,
+    pub title: Option<String>,
+    pub body_md: String,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNoteInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub body_md: Option<String>,
+    pub chapter: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

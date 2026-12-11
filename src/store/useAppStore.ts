@@ -7,9 +7,14 @@ import {
   type BookStatus,
   type ColorLabel,
   type CreateHighlightInput,
+  type CreateNoteInput,
+  type ExportFormat,
   type Highlight,
   type ImportResult,
+  type Note,
+  type Tag,
   type UpdateHighlightInput,
+  type UpdateNoteInput,
 } from "@/lib/api";
 
 export type NavSection = "library" | "notes" | "settings";
@@ -53,6 +58,8 @@ interface AppState {
   books: Book[];
   colorLabels: ColorLabel[];
   highlights: Highlight[];
+  notes: Note[];
+  tags: Tag[];
   loading: boolean;
   importing: boolean;
   error: string | null;
@@ -73,6 +80,11 @@ interface AppState {
   createHighlight: (input: CreateHighlightInput) => Promise<Highlight | null>;
   updateHighlight: (input: UpdateHighlightInput) => Promise<Highlight | null>;
   deleteHighlight: (id: string) => Promise<void>;
+  createNote: (input: CreateNoteInput) => Promise<Note | null>;
+  updateNote: (input: UpdateNoteInput) => Promise<Note | null>;
+  deleteNote: (id: string) => Promise<void>;
+  setItemTags: (itemId: string, itemType: "highlight" | "note", tags: string[]) => Promise<void>;
+  exportNotes: (bookId: string | null, format: ExportFormat, defaultName: string) => Promise<string | null>;
   updateColorLabel: (color: string, label: string, hex?: string) => Promise<void>;
   clearError: () => void;
 }
@@ -102,6 +114,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   books: [],
   colorLabels: [],
   highlights: [],
+  notes: [],
+  tags: [],
   loading: false,
   importing: false,
   error: null,
@@ -152,12 +166,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ loading: true, error: null });
     try {
-      const [appInfo, settings, colorLabels, books, highlights] = await Promise.all([
+      const [appInfo, settings, colorLabels, books, highlights, notes, tags] = await Promise.all([
         api.getAppInfo(),
         api.getSettings(),
         api.getColorLabels(),
         api.listBooks(),
         api.listHighlights(),
+        api.listNotes(),
+        api.listTags(),
       ]);
 
       const savedTheme = settings.find((s) => s.key === "theme")?.value;
@@ -173,6 +189,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         colorLabels,
         books,
         highlights,
+        notes,
+        tags,
         theme,
         readerSettings,
         loading: false,
@@ -313,6 +331,81 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
     } catch (err) {
       set({ error: String(err) });
+    }
+  },
+
+  createNote: async (input) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const created = await api.createNote(input);
+      const tags = await api.listTags();
+      set((state) => ({ notes: [created, ...state.notes], tags }));
+      return created;
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
+    }
+  },
+
+  updateNote: async (input) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const updated = await api.updateNote(input);
+      const tags = await api.listTags();
+      set((state) => ({
+        notes: state.notes.map((n) => (n.id === updated.id ? updated : n)),
+        tags,
+      }));
+      return updated;
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
+    }
+  },
+
+  deleteNote: async (id) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.deleteNote(id);
+      set((state) => ({
+        notes: state.notes.filter((n) => n.id !== id),
+      }));
+    } catch (err) {
+      set({ error: String(err) });
+    }
+  },
+
+  setItemTags: async (itemId, itemType, nextTags) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const saved = await api.setItemTags(itemId, itemType, nextTags);
+      const tags = await api.listTags();
+      set((state) => ({
+        tags,
+        highlights:
+          itemType === "highlight"
+            ? state.highlights.map((h) => (h.id === itemId ? { ...h, tags: saved } : h))
+            : state.highlights,
+        notes:
+          itemType === "note"
+            ? state.notes.map((n) => (n.id === itemId ? { ...n, tags: saved } : n))
+            : state.notes,
+      }));
+    } catch (err) {
+      set({ error: String(err) });
+    }
+  },
+
+  exportNotes: async (bookId, format, defaultName) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const safeName = defaultName.replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]+/g, "_");
+      const outputPath = await api.pickExportPath(safeName || "esach-notes", format);
+      if (!outputPath) return null;
+      return await api.exportNotes(bookId, format, outputPath);
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
     }
   },
 

@@ -1,6 +1,7 @@
 pub mod migrations;
 pub mod models;
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +10,8 @@ use rusqlite::{params, Connection, Row};
 use uuid::Uuid;
 
 use crate::db::models::{
-    Book, ColorLabel, CreateHighlightInput, Highlight, ReadingProgress, SettingEntry,
-    UpdateHighlightInput,
+    Book, ColorLabel, CreateHighlightInput, CreateNoteInput, Highlight, Note, ReadingProgress,
+    SettingEntry, Tag, UpdateHighlightInput, UpdateNoteInput,
 };
 use crate::error::{AppError, AppResult};
 
@@ -181,6 +182,7 @@ impl Database {
 
     pub fn list_highlights(&self, book_id: Option<&str>) -> AppResult<Vec<Highlight>> {
         let conn = self.lock_conn()?;
+        let tag_map = load_tags_map(&conn, "highlight")?;
         let mut out = Vec::new();
         if let Some(bid) = book_id {
             let mut stmt = conn.prepare(
@@ -192,7 +194,11 @@ impl Database {
             )?;
             let rows = stmt.query_map([bid], map_highlight_row)?;
             for item in rows {
-                out.push(item?);
+                let mut h = item?;
+                if let Some(tags) = tag_map.get(&h.id) {
+                    h.tags = tags.clone();
+                }
+                out.push(h);
             }
         } else {
             let mut stmt = conn.prepare(
@@ -204,7 +210,11 @@ impl Database {
             )?;
             let rows = stmt.query_map([], map_highlight_row)?;
             for item in rows {
-                out.push(item?);
+                let mut h = item?;
+                if let Some(tags) = tag_map.get(&h.id) {
+                    h.tags = tags.clone();
+                }
+                out.push(h);
             }
         }
         Ok(out)
@@ -220,7 +230,9 @@ impl Database {
         )?;
         let mut rows = stmt.query([id])?;
         if let Some(row) = rows.next()? {
-            Ok(map_highlight_row(row)?)
+            let mut h = map_highlight_row(row)?;
+            h.tags = load_tags_for_item(&conn, &h.id, "highlight")?;
+            Ok(h)
         } else {
             Err(AppError::NotFound(format!("Highlight {id}")))
         }
@@ -293,6 +305,244 @@ impl Database {
             return Err(AppError::NotFound(format!("Highlight {id}")));
         }
         Ok(())
+    }
+
+    pub fn list_notes(&self, book_id: Option<&str>) -> AppResult<Vec<Note>> {
+        let conn = self.lock_conn()?;
+        let tag_map = load_tags_map(&conn, "note")?;
+        let mut out = Vec::new();
+        if let Some(bid) = book_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, book_id, type, highlight_id, cfi, chapter, title, body_md,
+                        created_at, updated_at, deleted_at, device_id
+                 FROM notes
+                 WHERE book_id = ?1 AND deleted_at IS NULL
+                 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map([bid], map_note_row)?;
+            for item in rows {
+                let mut n = item?;
+                if let Some(tags) = tag_map.get(&n.id) {
+                    n.tags = tags.clone();
+                }
+                out.push(n);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, book_id, type, highlight_id, cfi, chapter, title, body_md,
+                        created_at, updated_at, deleted_at, device_id
+                 FROM notes
+                 WHERE deleted_at IS NULL
+                 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], map_note_row)?;
+            for item in rows {
+                let mut n = item?;
+                if let Some(tags) = tag_map.get(&n.id) {
+                    n.tags = tags.clone();
+                }
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_note(&self, id: &str) -> AppResult<Note> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, book_id, type, highlight_id, cfi, chapter, title, body_md,
+                    created_at, updated_at, deleted_at, device_id
+             FROM notes
+             WHERE id = ?1 AND deleted_at IS NULL",
+        )?;
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            let mut n = map_note_row(row)?;
+            n.tags = load_tags_for_item(&conn, &n.id, "note")?;
+            Ok(n)
+        } else {
+            Err(AppError::NotFound(format!("Note {id}")))
+        }
+    }
+
+    pub fn create_note(&self, input: CreateNoteInput) -> AppResult<Note> {
+        validate_note_type(&input.note_type)?;
+        let id = Uuid::new_v4().to_string();
+        let now = now_millis();
+        let device_id = self.get_device_id()?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO notes
+                    (id, book_id, type, highlight_id, cfi, chapter, title, body_md,
+                     created_at, updated_at, deleted_at, device_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+                params![
+                    id,
+                    input.book_id,
+                    input.note_type,
+                    input.highlight_id,
+                    input.cfi,
+                    input.chapter,
+                    input.title,
+                    input.body_md,
+                    now,
+                    now,
+                    device_id,
+                ],
+            )?;
+        }
+        if let Some(tags) = input.tags {
+            self.set_item_tags(&id, "note", &tags)?;
+        }
+        self.get_note(&id)
+    }
+
+    pub fn update_note(&self, input: UpdateNoteInput) -> AppResult<Note> {
+        let now = now_millis();
+        let device_id = self.get_device_id()?;
+        {
+            let conn = self.lock_conn()?;
+            let changed = conn.execute(
+                "UPDATE notes
+                 SET title = COALESCE(?1, title),
+                     body_md = COALESCE(?2, body_md),
+                     chapter = COALESCE(?3, chapter),
+                     updated_at = ?4,
+                     device_id = ?5
+                 WHERE id = ?6 AND deleted_at IS NULL",
+                params![
+                    input.title,
+                    input.body_md,
+                    input.chapter,
+                    now,
+                    device_id,
+                    input.id,
+                ],
+            )?;
+            if changed == 0 {
+                return Err(AppError::NotFound(format!("Note {}", input.id)));
+            }
+        }
+        if let Some(tags) = input.tags {
+            self.set_item_tags(&input.id, "note", &tags)?;
+        }
+        self.get_note(&input.id)
+    }
+
+    pub fn delete_note(&self, id: &str) -> AppResult<()> {
+        let now = now_millis();
+        let device_id = self.get_device_id()?;
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE notes
+             SET deleted_at = ?1, updated_at = ?1, device_id = ?2
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![now, device_id, id],
+        )?;
+        if changed == 0 {
+            return Err(AppError::NotFound(format!("Note {id}")));
+        }
+        Ok(())
+    }
+
+    pub fn list_tags(&self) -> AppResult<Vec<Tag>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT id, name FROM tags ORDER BY name ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_item_tags(
+        &self,
+        item_id: &str,
+        item_type: &str,
+        tag_names: &[String],
+    ) -> AppResult<Vec<String>> {
+        if !matches!(item_type, "highlight" | "note") {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid item_type: {item_type}"
+            )));
+        }
+        let cleaned: BTreeSet<String> = tag_names
+            .iter()
+            .map(|s| s.trim().trim_start_matches('#').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM item_tags WHERE item_id = ?1 AND item_type = ?2",
+            params![item_id, item_type],
+        )?;
+
+        for name in &cleaned {
+            let existing_id: Option<String> = tx
+                .query_row("SELECT id FROM tags WHERE name = ?1", [name], |row| {
+                    row.get(0)
+                })
+                .ok();
+            let tag_id = if let Some(id) = existing_id {
+                id
+            } else {
+                let new_id = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO tags (id, name) VALUES (?1, ?2)",
+                    params![new_id, name],
+                )?;
+                new_id
+            };
+            tx.execute(
+                "INSERT OR IGNORE INTO item_tags (item_id, item_type, tag_id) VALUES (?1, ?2, ?3)",
+                params![item_id, item_type, tag_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(cleaned.into_iter().collect())
+    }
+
+    pub fn export_notes_content(&self, book_id: Option<&str>, format: &str) -> AppResult<String> {
+        let books = if let Some(bid) = book_id {
+            vec![self.get_book(bid)?]
+        } else {
+            self.list_books()?
+        };
+        let highlights = self.list_highlights(book_id)?;
+        let notes = self.list_notes(book_id)?;
+        let color_labels = self.get_color_labels()?;
+        let color_map: HashMap<String, ColorLabel> = color_labels
+            .into_iter()
+            .map(|c| (c.color.clone(), c))
+            .collect();
+
+        match format {
+            "markdown" | "md" => Ok(render_export_markdown(&books, &highlights, &notes, &color_map)),
+            "html" => Ok(render_export_html(&books, &highlights, &notes, &color_map)),
+            "json" => {
+                let payload = serde_json::json!({
+                    "schemaVersion": self.get_schema_version()?,
+                    "exportedAt": now_millis(),
+                    "books": books,
+                    "highlights": highlights,
+                    "notes": notes,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| AppError::InvalidInput(e.to_string()))
+            }
+            _ => Err(AppError::InvalidInput(format!(
+                "Unsupported export format: {format}"
+            ))),
+        }
     }
 
     pub fn list_books(&self) -> AppResult<Vec<Book>> {
@@ -478,6 +728,55 @@ fn validate_highlight_style(style: &str) -> AppResult<()> {
     }
 }
 
+fn validate_note_type(note_type: &str) -> AppResult<()> {
+    if matches!(note_type, "highlight_note" | "bookmark" | "book" | "chapter") {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "Invalid note type: {note_type}"
+        )))
+    }
+}
+
+fn load_tags_map(conn: &Connection, item_type: &str) -> AppResult<HashMap<String, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT it.item_id, t.name
+         FROM item_tags it
+         JOIN tags t ON t.id = it.tag_id
+         WHERE it.item_type = ?1
+         ORDER BY t.name ASC",
+    )?;
+    let rows = stmt.query_map([item_type], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (item_id, tag_name) = row?;
+        map.entry(item_id).or_default().push(tag_name);
+    }
+    Ok(map)
+}
+
+fn load_tags_for_item(
+    conn: &Connection,
+    item_id: &str,
+    item_type: &str,
+) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.name
+         FROM item_tags it
+         JOIN tags t ON t.id = it.tag_id
+         WHERE it.item_id = ?1 AND it.item_type = ?2
+         ORDER BY t.name ASC",
+    )?;
+    let rows = stmt.query_map(params![item_id, item_type], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
 fn map_highlight_row(row: &Row<'_>) -> rusqlite::Result<Highlight> {
     Ok(Highlight {
         id: row.get(0)?,
@@ -491,7 +790,201 @@ fn map_highlight_row(row: &Row<'_>) -> rusqlite::Result<Highlight> {
         updated_at: row.get(8)?,
         deleted_at: row.get(9)?,
         device_id: row.get(10)?,
+        tags: Vec::new(),
     })
+}
+
+fn map_note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: row.get(0)?,
+        book_id: row.get(1)?,
+        note_type: row.get(2)?,
+        highlight_id: row.get(3)?,
+        cfi: row.get(4)?,
+        chapter: row.get(5)?,
+        title: row.get(6)?,
+        body_md: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        deleted_at: row.get(10)?,
+        device_id: row.get(11)?,
+        tags: Vec::new(),
+    })
+}
+
+fn render_export_markdown(
+    books: &[Book],
+    highlights: &[Highlight],
+    notes: &[Note],
+    color_map: &HashMap<String, ColorLabel>,
+) -> String {
+    let mut out = String::new();
+    for book in books {
+        let book_highlights: Vec<&Highlight> =
+            highlights.iter().filter(|h| h.book_id == book.id).collect();
+        let book_notes: Vec<&Note> = notes.iter().filter(|n| n.book_id == book.id).collect();
+        if book_highlights.is_empty() && book_notes.is_empty() && books.len() > 1 {
+            continue;
+        }
+
+        let title = book.title.as_deref().unwrap_or("Không có tiêu đề");
+        out.push_str(&format!("# {title}\n"));
+        if let Some(ref author) = book.author {
+            out.push_str(&format!("*{author}*\n"));
+        }
+        out.push('\n');
+
+        let free_notes: Vec<&&Note> = book_notes
+            .iter()
+            .filter(|n| n.note_type == "book" || n.note_type == "chapter")
+            .collect();
+        if !free_notes.is_empty() {
+            out.push_str("## Ghi chú\n\n");
+            for n in free_notes {
+                let heading = n
+                    .title
+                    .as_deref()
+                    .or(n.chapter.as_deref())
+                    .unwrap_or(if n.note_type == "chapter" {
+                        "Ghi chú chương"
+                    } else {
+                        "Ghi chú sách"
+                    });
+                out.push_str(&format!("### {heading}\n\n"));
+                if !n.body_md.trim().is_empty() {
+                    out.push_str(n.body_md.trim());
+                    out.push_str("\n\n");
+                }
+                if !n.tags.is_empty() {
+                    let tags_str: Vec<String> = n.tags.iter().map(|t| format!("#{t}")).collect();
+                    out.push_str(&format!("Tags: {}\n\n", tags_str.join(" ")));
+                }
+            }
+        }
+
+        if !book_highlights.is_empty() {
+            out.push_str("## Highlights\n\n");
+            for h in &book_highlights {
+                let label = color_map
+                    .get(&h.color)
+                    .map(|c| c.label.as_str())
+                    .unwrap_or(&h.color);
+                if let Some(ref ch) = h.chapter {
+                    out.push_str(&format!("**{ch}** · *{label}*\n\n"));
+                } else {
+                    out.push_str(&format!("*{label}*\n\n"));
+                }
+                if let Some(ref quote) = h.quote {
+                    for line in quote.lines() {
+                        out.push_str(&format!("> {line}\n"));
+                    }
+                    out.push('\n');
+                }
+                if !h.tags.is_empty() {
+                    let tags_str: Vec<String> = h.tags.iter().map(|t| format!("#{t}")).collect();
+                    out.push_str(&format!("Tags: {}\n\n", tags_str.join(" ")));
+                }
+                for hn in book_notes
+                    .iter()
+                    .filter(|n| n.note_type == "highlight_note" && n.highlight_id.as_deref() == Some(&h.id))
+                {
+                    if !hn.body_md.trim().is_empty() {
+                        out.push_str(hn.body_md.trim());
+                        out.push_str("\n\n");
+                    }
+                }
+                out.push_str("---\n\n");
+            }
+        }
+
+        let bookmarks: Vec<&&Note> = book_notes
+            .iter()
+            .filter(|n| n.note_type == "bookmark")
+            .collect();
+        if !bookmarks.is_empty() {
+            out.push_str("## Bookmarks\n\n");
+            for bm in bookmarks {
+                let label = bm
+                    .title
+                    .as_deref()
+                    .or(bm.chapter.as_deref())
+                    .unwrap_or("Bookmark");
+                out.push_str(&format!("- {label}\n"));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_export_html(
+    books: &[Book],
+    highlights: &[Highlight],
+    notes: &[Note],
+    color_map: &HashMap<String, ColorLabel>,
+) -> String {
+    let mut body = String::new();
+    for book in books {
+        let book_highlights: Vec<&Highlight> =
+            highlights.iter().filter(|h| h.book_id == book.id).collect();
+        let book_notes: Vec<&Note> = notes.iter().filter(|n| n.book_id == book.id).collect();
+        if book_highlights.is_empty() && book_notes.is_empty() && books.len() > 1 {
+            continue;
+        }
+        let title = escape_html(book.title.as_deref().unwrap_or("Không có tiêu đề"));
+        body.push_str(&format!("<section><h1>{title}</h1>"));
+        if let Some(ref author) = book.author {
+            body.push_str(&format!("<p class=\"meta\">{}</p>", escape_html(author)));
+        }
+
+        for h in &book_highlights {
+            let hex = color_map
+                .get(&h.color)
+                .map(|c| c.hex.as_str())
+                .unwrap_or("#FDE047");
+            let label = escape_html(
+                color_map
+                    .get(&h.color)
+                    .map(|c| c.label.as_str())
+                    .unwrap_or(&h.color),
+            );
+            let quote = escape_html(h.quote.as_deref().unwrap_or(""));
+            body.push_str(&format!(
+                "<article><blockquote style=\"border-left:4px solid {hex};padding-left:12px;\">{quote}</blockquote><p class=\"meta\">{label}</p>"
+            ));
+            for hn in book_notes
+                .iter()
+                .filter(|n| n.note_type == "highlight_note" && n.highlight_id.as_deref() == Some(&h.id))
+            {
+                body.push_str(&format!("<p>{}</p>", escape_html(&hn.body_md)));
+            }
+            body.push_str("</article>");
+        }
+
+        for n in book_notes
+            .iter()
+            .filter(|n| n.note_type == "book" || n.note_type == "chapter")
+        {
+            let heading = escape_html(n.title.as_deref().or(n.chapter.as_deref()).unwrap_or("Ghi chú"));
+            body.push_str(&format!(
+                "<article><h3>{heading}</h3><pre>{}</pre></article>",
+                escape_html(&n.body_md)
+            ));
+        }
+        body.push_str("</section>");
+    }
+
+    format!(
+        "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"/><title>E-Sách Export</title><style>body{{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#1c1917}}blockquote{{margin:12px 0}}pre{{white-space:pre-wrap;font-family:inherit}}.meta{{color:#78716c;font-size:0.875rem}}article{{margin-bottom:20px;padding-bottom:12px;border-bottom:1px solid #e7e5e4}}</style></head><body>{body}</body></html>"
+    )
 }
 
 fn map_book_row(row: &Row<'_>) -> rusqlite::Result<Book> {
@@ -658,5 +1151,95 @@ mod tests {
             .update_color_label("yellow", "Định nghĩa", None)
             .unwrap();
         assert_eq!(updated_label.label, "Định nghĩa");
+    }
+
+    #[test]
+    fn notes_bookmarks_tags_and_export_work() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let book = db
+            .insert_book(NewBook {
+                hash: "m3_book_hash".into(),
+                title: Some("Sách Học Rust".into()),
+                author: Some("Tác giả A".into()),
+                language: Some("vi".into()),
+                cover_path: None,
+                file_path: "/tmp/rust.epub".into(),
+            })
+            .unwrap();
+
+        let hl = db
+            .create_highlight(CreateHighlightInput {
+                book_id: book.id.clone(),
+                cfi_range: "epubcfi(/6/2!/4/2,/1:0,/1:10)".into(),
+                quote: Some("Ownership prevents data races.".into()),
+                chapter: Some("Chương 4".into()),
+                color: "yellow".into(),
+                style: "highlight".into(),
+            })
+            .unwrap();
+
+        let hl_tags = db
+            .set_item_tags(&hl.id, "highlight", &["rust".into(), "#memory".into(), "rust".into()])
+            .unwrap();
+        assert_eq!(hl_tags, vec!["memory", "rust"]);
+
+        let hn = db
+            .create_note(CreateNoteInput {
+                book_id: book.id.clone(),
+                note_type: "highlight_note".into(),
+                highlight_id: Some(hl.id.clone()),
+                cfi: Some(hl.cfi_range.clone()),
+                chapter: Some("Chương 4".into()),
+                title: None,
+                body_md: "**Rất quan trọng** khi viết code đa luồng.".into(),
+                tags: Some(vec!["concurrency".into()]),
+            })
+            .unwrap();
+        assert_eq!(hn.tags, vec!["concurrency"]);
+
+        let bm = db
+            .create_note(CreateNoteInput {
+                book_id: book.id.clone(),
+                note_type: "bookmark".into(),
+                highlight_id: None,
+                cfi: Some("epubcfi(/6/6!/4/2:0)".into()),
+                chapter: Some("Chương 5".into()),
+                title: Some("Trang cần đọc lại".into()),
+                body_md: String::new(),
+                tags: None,
+            })
+            .unwrap();
+        assert_eq!(bm.note_type, "bookmark");
+
+        let updated = db
+            .update_note(UpdateNoteInput {
+                id: hn.id.clone(),
+                title: Some("Ghi chú ownership".into()),
+                body_md: Some("Updated markdown".into()),
+                chapter: None,
+                tags: Some(vec!["rust".into(), "concurrency".into()]),
+            })
+            .unwrap();
+        assert_eq!(updated.body_md, "Updated markdown");
+        assert_eq!(updated.tags, vec!["concurrency", "rust"]);
+
+        assert_eq!(db.list_notes(Some(&book.id)).unwrap().len(), 2);
+        assert_eq!(db.list_tags().unwrap().len(), 3);
+
+        let md = db.export_notes_content(Some(&book.id), "markdown").unwrap();
+        assert!(md.contains("# Sách Học Rust"));
+        assert!(md.contains("Ownership prevents data races."));
+        assert!(md.contains("Updated markdown"));
+        assert!(md.contains("Trang cần đọc lại"));
+
+        let html = db.export_notes_content(Some(&book.id), "html").unwrap();
+        assert!(html.contains("<!doctype html>"));
+        assert!(html.contains("Sách Học Rust"));
+
+        let json = db.export_notes_content(Some(&book.id), "json").unwrap();
+        assert!(json.contains("\"schemaVersion\""));
+
+        db.delete_note(&bm.id).unwrap();
+        assert_eq!(db.list_notes(Some(&book.id)).unwrap().len(), 1);
     }
 }

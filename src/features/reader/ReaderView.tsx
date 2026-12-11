@@ -3,6 +3,7 @@ import "foliate-js/view.js";
 import { Overlayer } from "foliate-js/overlayer.js";
 import {
   ArrowLeft,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   Highlighter,
@@ -19,11 +20,11 @@ import type {
   FoliateTocItem,
   FoliateViewElement,
 } from "@/features/reader/foliate";
-import { HighlightsPanel } from "@/features/reader/HighlightsPanel";
+import { HighlightsPanel, type ReaderPanelTab } from "@/features/reader/HighlightsPanel";
 import { HighlightToolbar } from "@/features/reader/HighlightToolbar";
 import { buildReaderCss, READER_THEMES } from "@/features/reader/readerStyles";
 import { TocSidebar } from "@/features/reader/TocSidebar";
-import { api, isTauriRuntime, type Highlight, type HighlightStyle } from "@/lib/api";
+import { api, isTauriRuntime, type Highlight, type HighlightStyle, type Note } from "@/lib/api";
 import { useAppStore, type ReaderSettings } from "@/store/useAppStore";
 
 interface ReaderViewProps {
@@ -63,6 +64,8 @@ function getScreenCoordsForRange(range: Range): { x: number; y: number } {
 export function ReaderView({ bookId }: ReaderViewProps) {
   const book = useAppStore((s) => s.books.find((b) => b.id === bookId) ?? null);
   const allHighlights = useAppStore((s) => s.highlights);
+  const allNotes = useAppStore((s) => s.notes);
+  const allTags = useAppStore((s) => s.tags);
   const colorLabels = useAppStore((s) => s.colorLabels);
   const readerSettings = useAppStore((s) => s.readerSettings);
   const updateReaderSettings = useAppStore((s) => s.updateReaderSettings);
@@ -72,11 +75,21 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const createHighlight = useAppStore((s) => s.createHighlight);
   const updateHighlight = useAppStore((s) => s.updateHighlight);
   const deleteHighlight = useAppStore((s) => s.deleteHighlight);
+  const createNote = useAppStore((s) => s.createNote);
+  const updateNote = useAppStore((s) => s.updateNote);
+  const deleteNote = useAppStore((s) => s.deleteNote);
+  const setItemTags = useAppStore((s) => s.setItemTags);
+  const exportNotes = useAppStore((s) => s.exportNotes);
 
   const bookHighlights = useMemo(
     () => allHighlights.filter((h) => h.bookId === bookId),
     [allHighlights, bookId],
   );
+  const bookNotes = useMemo(
+    () => allNotes.filter((n) => n.bookId === bookId),
+    [allNotes, bookId],
+  );
+  const allTagNames = useMemo(() => allTags.map((t) => t.name), [allTags]);
 
   const viewRef = useRef<FoliateViewElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -92,9 +105,12 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const [toc, setToc] = useState<FoliateTocItem[]>([]);
   const [activeHref, setActiveHref] = useState<string | null>(null);
   const [chapterTitle, setChapterTitle] = useState<string>("");
+  const [currentCfi, setCurrentCfi] = useState<string | null>(book?.lastCfi ?? null);
   const [fraction, setFraction] = useState<number>(book?.progressPercent ?? 0);
   const [showToc, setShowToc] = useState(false);
   const [showHighlights, setShowHighlights] = useState(false);
+  const [panelTab, setPanelTab] = useState<ReaderPanelTab>("highlights");
+  const [editingHlNoteId, setEditingHlNoteId] = useState<string | null>(null);
   const [showAppearance, setShowAppearance] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -180,6 +196,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       const nextFraction = typeof detail.fraction === "number" ? detail.fraction : 0;
       const nextCfi = detail.cfi ?? null;
       setFraction(nextFraction);
+      setCurrentCfi(nextCfi);
       setActiveHref(detail.tocItem?.href ?? null);
       setChapterTitle(detail.tocItem?.label?.trim() ?? "");
       setPopover(null);
@@ -439,6 +456,79 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     }
   };
 
+  const handleOpenNoteFromToolbar = async () => {
+    if (!popover || !viewRef.current) return;
+    let target = popover.existingHighlight;
+    if (!target) {
+      const defaultColor = colorLabels[0]?.color ?? "yellow";
+      const created = await createHighlight({
+        bookId,
+        cfiRange: popover.cfiRange,
+        quote: popover.quote,
+        chapter: chapterTitleRef.current || null,
+        color: defaultColor,
+        style: selectedStyle,
+      });
+      if (!created) return;
+      void viewRef.current.addAnnotation({
+        value: created.cfiRange,
+        color: created.color,
+        style: created.style,
+        id: created.id,
+      });
+      target = created;
+    }
+    setPopover(null);
+    setPanelTab("highlights");
+    setEditingHlNoteId(target.id);
+    setShowHighlights(true);
+  };
+
+  const handleQuickBookmark = async () => {
+    if (!currentCfi) return;
+    const existing = bookNotes.find((n) => n.type === "bookmark" && n.cfi === currentCfi);
+    if (existing) {
+      await deleteNote(existing.id);
+      return;
+    }
+    await createNote({
+      bookId,
+      type: "bookmark",
+      cfi: currentCfi,
+      chapter: chapterTitle || null,
+      title: chapterTitle || `Vị trí ${Math.round(fraction * 100)}%`,
+      bodyMd: "",
+    });
+  };
+
+  const handleSaveHighlightNote = async (
+    highlight: Highlight,
+    existingNote: Note | null,
+    bodyMd: string,
+  ) => {
+    if (existingNote) {
+      if (!bodyMd.trim()) {
+        await deleteNote(existingNote.id);
+      } else {
+        await updateNote({ id: existingNote.id, bodyMd });
+      }
+    } else if (bodyMd.trim()) {
+      await createNote({
+        bookId,
+        type: "highlight_note",
+        highlightId: highlight.id,
+        cfi: highlight.cfiRange,
+        chapter: highlight.chapter,
+        title: null,
+        bodyMd,
+      });
+    }
+  };
+
+  const isCurrentBookmarked = Boolean(
+    currentCfi && bookNotes.some((n) => n.type === "bookmark" && n.cfi === currentCfi),
+  );
+
   const pctDisplay = Math.round(fraction * 100);
 
   return (
@@ -495,15 +585,27 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              aria-label="Danh sách highlight"
+              title={isCurrentBookmarked ? "Bỏ bookmark vị trí này" : "Đánh dấu vị trí này"}
+              aria-label="Bookmark"
+              onClick={() => void handleQuickBookmark()}
+              className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
+                isCurrentBookmarked ? "text-amber-500" : ""
+              }`}
+            >
+              <Bookmark className="h-4 w-4" fill={isCurrentBookmarked ? "currentColor" : "none"} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Danh sách highlight và ghi chú"
               onClick={() => setShowHighlights((v) => !v)}
               className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 ${
                 showHighlights ? "bg-black/10 dark:bg-white/15" : ""
               }`}
             >
               <Highlighter className="h-4 w-4" />
-              {bookHighlights.length > 0 && (
-                <span className="tabular-nums">{bookHighlights.length}</span>
+              {bookHighlights.length + bookNotes.length > 0 && (
+                <span className="tabular-nums">{bookHighlights.length + bookNotes.length}</span>
               )}
             </button>
 
@@ -578,6 +680,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           quote={popover.quote}
           onSelectStyle={(s) => void handleSelectStyle(s)}
           onPickColor={(c) => void handlePickColor(c)}
+          onOpenNote={() => void handleOpenNoteFromToolbar()}
           onDelete={
             popover.existingHighlight
               ? () => void handleDeleteHighlightById(popover.existingHighlight!.id)
@@ -638,11 +741,51 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
         {showHighlights && !focusMode && (
           <HighlightsPanel
+            bookId={bookId}
+            bookTitle={book?.title ?? "esach"}
+            currentCfi={currentCfi}
+            currentChapter={chapterTitle}
             highlights={bookHighlights}
+            notes={bookNotes}
             colorLabels={colorLabels}
+            allTagNames={allTagNames}
+            activeTab={panelTab}
+            editingHighlightNoteForId={editingHlNoteId}
+            onChangeTab={setPanelTab}
+            onClearEditingHighlightNote={() => setEditingHlNoteId(null)}
             onJump={(cfi) => void viewRef.current?.goTo(cfi)}
             onChangeColor={(id, color) => void handleChangeHighlightColorFromPanel(id, color)}
-            onDelete={(id) => void handleDeleteHighlightById(id)}
+            onDeleteHighlight={(id) => void handleDeleteHighlightById(id)}
+            onSetHighlightTags={(id, tags) => void setItemTags(id, "highlight", tags)}
+            onSaveHighlightNote={handleSaveHighlightNote}
+            onCreateBookmark={async (title) => {
+              if (!currentCfi) return;
+              await createNote({
+                bookId,
+                type: "bookmark",
+                cfi: currentCfi,
+                chapter: chapterTitle || null,
+                title,
+                bodyMd: "",
+              });
+            }}
+            onCreateFreeNote={async (type, title, bodyMd, tags) => {
+              await createNote({
+                bookId,
+                type,
+                chapter: type === "chapter" ? chapterTitle || null : null,
+                title,
+                bodyMd,
+                tags,
+              });
+            }}
+            onUpdateNote={async (id, title, bodyMd, tags) => {
+              await updateNote({ id, title, bodyMd, tags });
+            }}
+            onDeleteNote={deleteNote}
+            onExportMarkdown={async () => {
+              await exportNotes(bookId, "markdown", book?.title ?? "esach-notes");
+            }}
             onClose={() => setShowHighlights(false)}
             style={{
               backgroundColor: palette.surface,

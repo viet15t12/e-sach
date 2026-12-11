@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 export interface AppInfo {
   appName: string;
@@ -61,6 +61,7 @@ export interface Highlight {
   updatedAt: number;
   deletedAt: number | null;
   deviceId: string | null;
+  tags: string[];
 }
 
 export interface CreateHighlightInput {
@@ -77,6 +78,50 @@ export interface UpdateHighlightInput {
   color?: string;
   style?: HighlightStyle;
 }
+
+export type NoteType = "highlight_note" | "bookmark" | "book" | "chapter";
+
+export interface Note {
+  id: string;
+  bookId: string;
+  type: NoteType;
+  highlightId: string | null;
+  cfi: string | null;
+  chapter: string | null;
+  title: string | null;
+  bodyMd: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  deviceId: string | null;
+  tags: string[];
+}
+
+export interface CreateNoteInput {
+  bookId: string;
+  type: NoteType;
+  highlightId?: string | null;
+  cfi?: string | null;
+  chapter?: string | null;
+  title?: string | null;
+  bodyMd: string;
+  tags?: string[];
+}
+
+export interface UpdateNoteInput {
+  id: string;
+  title?: string | null;
+  bodyMd?: string;
+  chapter?: string | null;
+  tags?: string[];
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+}
+
+export type ExportFormat = "markdown" | "html" | "json";
 
 export interface SettingEntry {
   key: string;
@@ -115,6 +160,45 @@ export const api = {
   updateHighlight: (input: UpdateHighlightInput): Promise<Highlight> =>
     invoke<Highlight>("update_highlight", { input }),
   deleteHighlight: (id: string): Promise<void> => invoke<void>("delete_highlight", { id }),
+
+  // Notes & Bookmarks
+  listNotes: (bookId?: string): Promise<Note[]> =>
+    invoke<Note[]>("list_notes", { bookId: bookId ?? null }),
+  createNote: (input: CreateNoteInput): Promise<Note> =>
+    invoke<Note>("create_note", { input }),
+  updateNote: (input: UpdateNoteInput): Promise<Note> =>
+    invoke<Note>("update_note", { input }),
+  deleteNote: (id: string): Promise<void> => invoke<void>("delete_note", { id }),
+
+  // Tags
+  listTags: (): Promise<Tag[]> => invoke<Tag[]>("list_tags"),
+  setItemTags: (
+    itemId: string,
+    itemType: "highlight" | "note",
+    tags: string[],
+  ): Promise<string[]> =>
+    invoke<string[]>("set_item_tags", { itemId, itemType, tags }),
+
+  // Export
+  exportNotes: (
+    bookId: string | null,
+    format: ExportFormat,
+    outputPath: string,
+  ): Promise<string> =>
+    invoke<string>("export_notes", { bookId, format, outputPath }),
+  pickExportPath: async (defaultName: string, format: ExportFormat): Promise<string | null> => {
+    const extMap: Record<ExportFormat, { name: string; ext: string }> = {
+      markdown: { name: "Markdown", ext: "md" },
+      html: { name: "HTML", ext: "html" },
+      json: { name: "JSON", ext: "json" },
+    };
+    const { name, ext } = extMap[format];
+    const selected = await saveDialog({
+      defaultPath: `${defaultName}.${ext}`,
+      filters: [{ name, extensions: [ext] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
 
   // Library
   listBooks: (): Promise<Book[]> => invoke<Book[]>("list_books"),

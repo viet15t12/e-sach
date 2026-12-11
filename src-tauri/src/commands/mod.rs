@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::models::{
-    AppInfo, Book, ColorLabel, CreateHighlightInput, Highlight, ImportResult, ReadingProgress,
-    SettingEntry, UpdateHighlightInput,
+    AppInfo, Book, ColorLabel, CreateHighlightInput, CreateNoteInput, Highlight, ImportResult,
+    Note, ReadingProgress, SettingEntry, Tag, UpdateHighlightInput, UpdateNoteInput,
 };
 use crate::db::{Database, NewBook};
 use crate::epub;
@@ -77,6 +77,53 @@ pub fn update_highlight(
 #[tauri::command]
 pub fn delete_highlight(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.delete_highlight(&id)
+}
+
+#[tauri::command]
+pub fn list_notes(db: State<'_, Database>, book_id: Option<String>) -> AppResult<Vec<Note>> {
+    db.list_notes(book_id.as_deref())
+}
+
+#[tauri::command]
+pub fn create_note(db: State<'_, Database>, input: CreateNoteInput) -> AppResult<Note> {
+    db.create_note(input)
+}
+
+#[tauri::command]
+pub fn update_note(db: State<'_, Database>, input: UpdateNoteInput) -> AppResult<Note> {
+    db.update_note(input)
+}
+
+#[tauri::command]
+pub fn delete_note(db: State<'_, Database>, id: String) -> AppResult<()> {
+    db.delete_note(&id)
+}
+
+#[tauri::command]
+pub fn list_tags(db: State<'_, Database>) -> AppResult<Vec<Tag>> {
+    db.list_tags()
+}
+
+#[tauri::command]
+pub fn set_item_tags(
+    db: State<'_, Database>,
+    item_id: String,
+    item_type: String,
+    tags: Vec<String>,
+) -> AppResult<Vec<String>> {
+    db.set_item_tags(&item_id, &item_type, &tags)
+}
+
+#[tauri::command]
+pub fn export_notes(
+    db: State<'_, Database>,
+    book_id: Option<String>,
+    format: String,
+    output_path: String,
+) -> AppResult<String> {
+    let content = db.export_notes_content(book_id.as_deref(), &format)?;
+    std::fs::write(&output_path, &content)?;
+    Ok(output_path)
 }
 
 #[tauri::command]
