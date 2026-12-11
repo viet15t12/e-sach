@@ -1,17 +1,27 @@
-declare module "foliate-js/view.js" {
-  export class View extends HTMLElement {
-    book: FoliateBook | null;
-    renderer: FoliateRenderer | null;
-    isFixedLayout: boolean;
-    lastLocation: FoliateRelocateDetail | null;
-    open(book: File | string): Promise<void>;
-    close(): void;
-    init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
-    goTo(target: string | number): Promise<unknown>;
-    goToFraction(fraction: number): Promise<unknown>;
-    prev(distance?: number): Promise<void>;
-    next(distance?: number): Promise<void>;
-  }
+export interface FoliateAnnotation {
+  value: string;
+  color?: string;
+  style?: "highlight" | "underline" | "squiggly";
+  id?: string;
+}
+
+export interface FoliateDrawAnnotationDetail {
+  draw: (
+    func: (
+      rects: DOMRectList | DOMRect[],
+      options?: { color?: string; width?: number; writingMode?: string },
+    ) => SVGElement,
+    opts?: { color?: string; width?: number },
+  ) => void;
+  annotation: FoliateAnnotation;
+  doc: Document;
+  range: Range;
+}
+
+export interface FoliateShowAnnotationDetail {
+  value: string;
+  index: number;
+  range: Range;
 }
 
 export interface FoliateTocItem {
@@ -65,6 +75,12 @@ export interface FoliateViewElement extends HTMLElement {
   goToFraction(fraction: number): Promise<unknown>;
   prev(distance?: number): Promise<void>;
   next(distance?: number): Promise<void>;
+  getCFI(index: number, range: Range): string;
+  addAnnotation(
+    annotation: FoliateAnnotation,
+    remove?: boolean,
+  ): Promise<{ index: number; label: string } | undefined>;
+  deleteAnnotation(annotation: FoliateAnnotation): Promise<unknown>;
 }
 
 declare global {
@@ -79,4 +95,3 @@ declare global {
     }
   }
 }
-

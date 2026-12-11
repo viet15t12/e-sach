@@ -6,7 +6,10 @@ import {
   type Book,
   type BookStatus,
   type ColorLabel,
+  type CreateHighlightInput,
+  type Highlight,
   type ImportResult,
+  type UpdateHighlightInput,
 } from "@/lib/api";
 
 export type NavSection = "library" | "notes" | "settings";
@@ -43,11 +46,13 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
 interface AppState {
   activeSection: NavSection;
   activeBookId: string | null;
+  pendingJumpCfi: string | null;
   theme: ThemeMode;
   readerSettings: ReaderSettings;
   appInfo: AppInfo | null;
   books: Book[];
   colorLabels: ColorLabel[];
+  highlights: Highlight[];
   loading: boolean;
   importing: boolean;
   error: string | null;
@@ -60,9 +65,15 @@ interface AppState {
   importPaths: (paths: string[]) => Promise<ImportResult | null>;
   deleteBook: (bookId: string) => Promise<void>;
   updateBookStatus: (bookId: string, status: BookStatus) => Promise<void>;
-  openBook: (bookId: string) => Promise<void>;
+  openBook: (bookId: string, jumpCfi?: string | null) => Promise<void>;
+  consumePendingJumpCfi: () => string | null;
   closeBook: () => Promise<void>;
   updateBookProgressLocal: (bookId: string, cfi: string | null, percent: number) => void;
+  refreshHighlights: () => Promise<void>;
+  createHighlight: (input: CreateHighlightInput) => Promise<Highlight | null>;
+  updateHighlight: (input: UpdateHighlightInput) => Promise<Highlight | null>;
+  deleteHighlight: (id: string) => Promise<void>;
+  updateColorLabel: (color: string, label: string, hex?: string) => Promise<void>;
   clearError: () => void;
 }
 
@@ -84,11 +95,13 @@ function parseReaderSettings(raw: string | undefined): ReaderSettings {
 export const useAppStore = create<AppState>((set, get) => ({
   activeSection: "library",
   activeBookId: null,
+  pendingJumpCfi: null,
   theme: "light",
   readerSettings: DEFAULT_READER_SETTINGS,
   appInfo: null,
   books: [],
   colorLabels: [],
+  highlights: [],
   loading: false,
   importing: false,
   error: null,
@@ -139,11 +152,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ loading: true, error: null });
     try {
-      const [appInfo, settings, colorLabels, books] = await Promise.all([
+      const [appInfo, settings, colorLabels, books, highlights] = await Promise.all([
         api.getAppInfo(),
         api.getSettings(),
         api.getColorLabels(),
         api.listBooks(),
+        api.listHighlights(),
       ]);
 
       const savedTheme = settings.find((s) => s.key === "theme")?.value;
@@ -158,6 +172,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         appInfo,
         colorLabels,
         books,
+        highlights,
         theme,
         readerSettings,
         loading: false,
@@ -216,8 +231,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  openBook: async (bookId) => {
-    set({ activeBookId: bookId });
+  openBook: async (bookId, jumpCfi = null) => {
+    set({ activeBookId: bookId, pendingJumpCfi: jumpCfi });
     if (isTauriRuntime()) {
       try {
         await api.markBookOpened(bookId);
@@ -227,8 +242,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  consumePendingJumpCfi: () => {
+    const cfi = get().pendingJumpCfi;
+    if (cfi !== null) set({ pendingJumpCfi: null });
+    return cfi;
+  },
+
   closeBook: async () => {
-    set({ activeBookId: null });
+    set({ activeBookId: null, pendingJumpCfi: null });
     await get().refreshBooks();
   },
 
@@ -245,5 +266,72 @@ export const useAppStore = create<AppState>((set, get) => ({
           : b,
       ),
     }));
+  },
+
+  refreshHighlights: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const highlights = await api.listHighlights();
+      set({ highlights });
+    } catch (err) {
+      set({ error: String(err) });
+    }
+  },
+
+  createHighlight: async (input) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const created = await api.createHighlight(input);
+      set((state) => ({ highlights: [created, ...state.highlights] }));
+      return created;
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
+    }
+  },
+
+  updateHighlight: async (input) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const updated = await api.updateHighlight(input);
+      set((state) => ({
+        highlights: state.highlights.map((h) => (h.id === updated.id ? updated : h)),
+      }));
+      return updated;
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
+    }
+  },
+
+  deleteHighlight: async (id) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.deleteHighlight(id);
+      set((state) => ({
+        highlights: state.highlights.filter((h) => h.id !== id),
+      }));
+    } catch (err) {
+      set({ error: String(err) });
+    }
+  },
+
+  updateColorLabel: async (color, label, hex) => {
+    if (!isTauriRuntime()) {
+      set((state) => ({
+        colorLabels: state.colorLabels.map((c) =>
+          c.color === color ? { ...c, label, hex: hex ?? c.hex } : c,
+        ),
+      }));
+      return;
+    }
+    try {
+      const updated = await api.updateColorLabel(color, label, hex);
+      set((state) => ({
+        colorLabels: state.colorLabels.map((c) => (c.color === color ? updated : c)),
+      }));
+    } catch (err) {
+      set({ error: String(err) });
+    }
   },
 }));

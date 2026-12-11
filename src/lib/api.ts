@@ -47,6 +47,37 @@ export interface ColorLabel {
   sort: number;
 }
 
+export type HighlightStyle = "highlight" | "underline" | "squiggly";
+
+export interface Highlight {
+  id: string;
+  bookId: string;
+  cfiRange: string;
+  quote: string | null;
+  chapter: string | null;
+  color: string;
+  style: HighlightStyle;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  deviceId: string | null;
+}
+
+export interface CreateHighlightInput {
+  bookId: string;
+  cfiRange: string;
+  quote?: string | null;
+  chapter?: string | null;
+  color: string;
+  style: HighlightStyle;
+}
+
+export interface UpdateHighlightInput {
+  id: string;
+  color?: string;
+  style?: HighlightStyle;
+}
+
 export interface SettingEntry {
   key: string;
   value: string;
@@ -73,6 +104,17 @@ export const api = {
   setSetting: (key: string, value: string): Promise<SettingEntry> =>
     invoke<SettingEntry>("set_setting", { key, value }),
   getColorLabels: (): Promise<ColorLabel[]> => invoke<ColorLabel[]>("get_color_labels"),
+  updateColorLabel: (color: string, label: string, hex?: string): Promise<ColorLabel> =>
+    invoke<ColorLabel>("update_color_label", { color, label, hex: hex ?? null }),
+
+  // Highlights
+  listHighlights: (bookId?: string): Promise<Highlight[]> =>
+    invoke<Highlight[]>("list_highlights", { bookId: bookId ?? null }),
+  createHighlight: (input: CreateHighlightInput): Promise<Highlight> =>
+    invoke<Highlight>("create_highlight", { input }),
+  updateHighlight: (input: UpdateHighlightInput): Promise<Highlight> =>
+    invoke<Highlight>("update_highlight", { input }),
+  deleteHighlight: (id: string): Promise<void> => invoke<void>("delete_highlight", { id }),
 
   // Library
   listBooks: (): Promise<Book[]> => invoke<Book[]>("list_books"),

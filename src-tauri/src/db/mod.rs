@@ -8,7 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, Row};
 use uuid::Uuid;
 
-use crate::db::models::{Book, ColorLabel, ReadingProgress, SettingEntry};
+use crate::db::models::{
+    Book, ColorLabel, CreateHighlightInput, Highlight, ReadingProgress, SettingEntry,
+    UpdateHighlightInput,
+};
 use crate::error::{AppError, AppResult};
 
 pub struct Database {
@@ -134,6 +137,162 @@ impl Database {
             out.push(item?);
         }
         Ok(out)
+    }
+
+    pub fn update_color_label(
+        &self,
+        color: &str,
+        label: &str,
+        hex: Option<&str>,
+    ) -> AppResult<ColorLabel> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput("Color label cannot be empty".into()));
+        }
+        let conn = self.lock_conn()?;
+        let changed = if let Some(h) = hex {
+            conn.execute(
+                "UPDATE color_labels SET label = ?1, hex = ?2 WHERE color = ?3",
+                params![trimmed, h, color],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE color_labels SET label = ?1 WHERE color = ?2",
+                params![trimmed, color],
+            )?
+        };
+        if changed == 0 {
+            return Err(AppError::NotFound(format!("Color label {color}")));
+        }
+        let updated = conn.query_row(
+            "SELECT color, label, hex, sort FROM color_labels WHERE color = ?1",
+            [color],
+            |row| {
+                Ok(ColorLabel {
+                    color: row.get(0)?,
+                    label: row.get(1)?,
+                    hex: row.get(2)?,
+                    sort: row.get(3)?,
+                })
+            },
+        )?;
+        Ok(updated)
+    }
+
+    pub fn list_highlights(&self, book_id: Option<&str>) -> AppResult<Vec<Highlight>> {
+        let conn = self.lock_conn()?;
+        let mut out = Vec::new();
+        if let Some(bid) = book_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, book_id, cfi_range, quote, chapter, color, style,
+                        created_at, updated_at, deleted_at, device_id
+                 FROM highlights
+                 WHERE book_id = ?1 AND deleted_at IS NULL
+                 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map([bid], map_highlight_row)?;
+            for item in rows {
+                out.push(item?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, book_id, cfi_range, quote, chapter, color, style,
+                        created_at, updated_at, deleted_at, device_id
+                 FROM highlights
+                 WHERE deleted_at IS NULL
+                 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map([], map_highlight_row)?;
+            for item in rows {
+                out.push(item?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_highlight(&self, id: &str) -> AppResult<Highlight> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, book_id, cfi_range, quote, chapter, color, style,
+                    created_at, updated_at, deleted_at, device_id
+             FROM highlights
+             WHERE id = ?1 AND deleted_at IS NULL",
+        )?;
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            Ok(map_highlight_row(row)?)
+        } else {
+            Err(AppError::NotFound(format!("Highlight {id}")))
+        }
+    }
+
+    pub fn create_highlight(&self, input: CreateHighlightInput) -> AppResult<Highlight> {
+        validate_highlight_style(&input.style)?;
+        let id = Uuid::new_v4().to_string();
+        let now = now_millis();
+        let device_id = self.get_device_id()?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO highlights
+                    (id, book_id, cfi_range, quote, chapter, color, style,
+                     created_at, updated_at, deleted_at, device_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
+                params![
+                    id,
+                    input.book_id,
+                    input.cfi_range,
+                    input.quote,
+                    input.chapter,
+                    input.color,
+                    input.style,
+                    now,
+                    now,
+                    device_id,
+                ],
+            )?;
+        }
+        self.get_highlight(&id)
+    }
+
+    pub fn update_highlight(&self, input: UpdateHighlightInput) -> AppResult<Highlight> {
+        if let Some(ref style) = input.style {
+            validate_highlight_style(style)?;
+        }
+        let now = now_millis();
+        let device_id = self.get_device_id()?;
+        {
+            let conn = self.lock_conn()?;
+            let changed = conn.execute(
+                "UPDATE highlights
+                 SET color = COALESCE(?1, color),
+                     style = COALESCE(?2, style),
+                     updated_at = ?3,
+                     device_id = ?4
+                 WHERE id = ?5 AND deleted_at IS NULL",
+                params![input.color, input.style, now, device_id, input.id],
+            )?;
+            if changed == 0 {
+                return Err(AppError::NotFound(format!("Highlight {}", input.id)));
+            }
+        }
+        self.get_highlight(&input.id)
+    }
+
+    pub fn delete_highlight(&self, id: &str) -> AppResult<()> {
+        let now = now_millis();
+        let device_id = self.get_device_id()?;
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE highlights
+             SET deleted_at = ?1, updated_at = ?1, device_id = ?2
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![now, device_id, id],
+        )?;
+        if changed == 0 {
+            return Err(AppError::NotFound(format!("Highlight {id}")));
+        }
+        Ok(())
     }
 
     pub fn list_books(&self) -> AppResult<Vec<Book>> {
@@ -309,6 +468,32 @@ impl Database {
     }
 }
 
+fn validate_highlight_style(style: &str) -> AppResult<()> {
+    if matches!(style, "highlight" | "underline" | "squiggly") {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "Invalid highlight style: {style}"
+        )))
+    }
+}
+
+fn map_highlight_row(row: &Row<'_>) -> rusqlite::Result<Highlight> {
+    Ok(Highlight {
+        id: row.get(0)?,
+        book_id: row.get(1)?,
+        cfi_range: row.get(2)?,
+        quote: row.get(3)?,
+        chapter: row.get(4)?,
+        color: row.get(5)?,
+        style: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        deleted_at: row.get(9)?,
+        device_id: row.get(10)?,
+    })
+}
+
 fn map_book_row(row: &Row<'_>) -> rusqlite::Result<Book> {
     Ok(Book {
         id: row.get(0)?,
@@ -421,5 +606,57 @@ mod tests {
 
         db.delete_book(&book.id).unwrap();
         assert!(db.list_books().unwrap().is_empty());
+    }
+
+    #[test]
+    fn highlights_and_color_labels_crud_works() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let book = db
+            .insert_book(NewBook {
+                hash: "hl_book_hash".into(),
+                title: Some("Highlight Book".into()),
+                author: None,
+                language: None,
+                cover_path: None,
+                file_path: "/tmp/hl.epub".into(),
+            })
+            .unwrap();
+
+        let created = db
+            .create_highlight(CreateHighlightInput {
+                book_id: book.id.clone(),
+                cfi_range: "epubcfi(/6/4!/4/2,/1:0,/1:12)".into(),
+                quote: Some("Hello world".into()),
+                chapter: Some("Chương 1".into()),
+                color: "yellow".into(),
+                style: "highlight".into(),
+            })
+            .unwrap();
+
+        assert_eq!(created.color, "yellow");
+        assert_eq!(created.style, "highlight");
+        assert!(created.deleted_at.is_none());
+
+        let by_book = db.list_highlights(Some(&book.id)).unwrap();
+        assert_eq!(by_book.len(), 1);
+
+        let updated = db
+            .update_highlight(UpdateHighlightInput {
+                id: created.id.clone(),
+                color: Some("pink".into()),
+                style: Some("squiggly".into()),
+            })
+            .unwrap();
+        assert_eq!(updated.color, "pink");
+        assert_eq!(updated.style, "squiggly");
+
+        db.delete_highlight(&created.id).unwrap();
+        assert!(db.list_highlights(Some(&book.id)).unwrap().is_empty());
+        assert!(db.list_highlights(None).unwrap().is_empty());
+
+        let updated_label = db
+            .update_color_label("yellow", "Định nghĩa", None)
+            .unwrap();
+        assert_eq!(updated_label.label, "Định nghĩa");
     }
 }

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "foliate-js/view.js";
+import { Overlayer } from "foliate-js/overlayer.js";
 import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Highlighter,
   List,
   Maximize2,
   Minimize2,
@@ -11,17 +13,29 @@ import {
 } from "lucide-react";
 import { AppearancePanel } from "@/features/reader/AppearancePanel";
 import type {
+  FoliateDrawAnnotationDetail,
   FoliateRelocateDetail,
+  FoliateShowAnnotationDetail,
   FoliateTocItem,
   FoliateViewElement,
 } from "@/features/reader/foliate";
+import { HighlightsPanel } from "@/features/reader/HighlightsPanel";
+import { HighlightToolbar } from "@/features/reader/HighlightToolbar";
 import { buildReaderCss, READER_THEMES } from "@/features/reader/readerStyles";
 import { TocSidebar } from "@/features/reader/TocSidebar";
-import { api, isTauriRuntime } from "@/lib/api";
+import { api, isTauriRuntime, type Highlight, type HighlightStyle } from "@/lib/api";
 import { useAppStore, type ReaderSettings } from "@/store/useAppStore";
 
 interface ReaderViewProps {
   bookId: string;
+}
+
+interface ActiveSelectionPopover {
+  x: number;
+  y: number;
+  cfiRange: string;
+  quote: string;
+  existingHighlight: Highlight | null;
 }
 
 function applyRendererSettings(view: FoliateViewElement, settings: ReaderSettings) {
@@ -35,30 +49,72 @@ function applyRendererSettings(view: FoliateViewElement, settings: ReaderSetting
   renderer.setStyles?.(buildReaderCss(settings));
 }
 
+function getScreenCoordsForRange(range: Range): { x: number; y: number } {
+  const rect = range.getBoundingClientRect();
+  const doc = range.startContainer.ownerDocument;
+  const frameEl = doc?.defaultView?.frameElement;
+  const frameRect = frameEl?.getBoundingClientRect();
+  return {
+    x: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
+    y: (frameRect?.top ?? 0) + rect.top,
+  };
+}
+
 export function ReaderView({ bookId }: ReaderViewProps) {
   const book = useAppStore((s) => s.books.find((b) => b.id === bookId) ?? null);
+  const allHighlights = useAppStore((s) => s.highlights);
+  const colorLabels = useAppStore((s) => s.colorLabels);
   const readerSettings = useAppStore((s) => s.readerSettings);
   const updateReaderSettings = useAppStore((s) => s.updateReaderSettings);
   const closeBook = useAppStore((s) => s.closeBook);
+  const consumePendingJumpCfi = useAppStore((s) => s.consumePendingJumpCfi);
   const updateBookProgressLocal = useAppStore((s) => s.updateBookProgressLocal);
+  const createHighlight = useAppStore((s) => s.createHighlight);
+  const updateHighlight = useAppStore((s) => s.updateHighlight);
+  const deleteHighlight = useAppStore((s) => s.deleteHighlight);
+
+  const bookHighlights = useMemo(
+    () => allHighlights.filter((h) => h.bookId === bookId),
+    [allHighlights, bookId],
+  );
 
   const viewRef = useRef<FoliateViewElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const latestLocationRef = useRef<{ cfi: string | null; fraction: number } | null>(null);
   const settingsRef = useRef(readerSettings);
   settingsRef.current = readerSettings;
+  const bookHighlightsRef = useRef(bookHighlights);
+  bookHighlightsRef.current = bookHighlights;
+  const colorLabelsRef = useRef(colorLabels);
+  colorLabelsRef.current = colorLabels;
+  const chapterTitleRef = useRef("");
 
   const [toc, setToc] = useState<FoliateTocItem[]>([]);
   const [activeHref, setActiveHref] = useState<string | null>(null);
   const [chapterTitle, setChapterTitle] = useState<string>("");
   const [fraction, setFraction] = useState<number>(book?.progressPercent ?? 0);
   const [showToc, setShowToc] = useState(false);
+  const [showHighlights, setShowHighlights] = useState(false);
   const [showAppearance, setShowAppearance] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedStyle, setSelectedStyle] = useState<HighlightStyle>("highlight");
+  const [popover, setPopover] = useState<ActiveSelectionPopover | null>(null);
 
+  chapterTitleRef.current = chapterTitle;
   const palette = READER_THEMES[readerSettings.theme];
+
+  const syncAllAnnotations = useCallback((view: FoliateViewElement) => {
+    for (const h of bookHighlightsRef.current) {
+      void view.addAnnotation({
+        value: h.cfiRange,
+        color: h.color,
+        style: h.style,
+        id: h.id,
+      });
+    }
+  }, []);
 
   const flushProgress = useCallback(async () => {
     if (saveTimerRef.current !== null) {
@@ -105,13 +161,16 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       }
       if (e.key === "ArrowRight" || e.key === "PageDown") {
         e.preventDefault();
+        setPopover(null);
         void view.next();
       } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
         e.preventDefault();
+        setPopover(null);
         void view.prev();
       } else if (e.key === "Escape") {
         setFocusMode(false);
         setShowAppearance(false);
+        setPopover(null);
       }
     };
 
@@ -123,18 +182,89 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       setFraction(nextFraction);
       setActiveHref(detail.tocItem?.href ?? null);
       setChapterTitle(detail.tocItem?.label?.trim() ?? "");
+      setPopover(null);
       scheduleProgressSave(nextCfi, nextFraction);
     };
 
+    const handleDrawAnnotation = (e: Event) => {
+      const detail = (e as CustomEvent<FoliateDrawAnnotationDetail>).detail;
+      if (!detail) return;
+      const { draw, annotation } = detail;
+      const colorInfo = colorLabelsRef.current.find((c) => c.color === annotation.color);
+      const hex = colorInfo?.hex ?? "#FDE047";
+      const drawFn =
+        annotation.style === "underline"
+          ? Overlayer.underline
+          : annotation.style === "squiggly"
+            ? Overlayer.squiggly
+            : Overlayer.highlight;
+      draw(drawFn, { color: hex, width: 2 });
+    };
+
+    const handleCreateOverlay = () => {
+      syncAllAnnotations(view);
+    };
+
+    const handleShowAnnotation = (e: Event) => {
+      const detail = (e as CustomEvent<FoliateShowAnnotationDetail>).detail;
+      if (!detail) return;
+      const existing = bookHighlightsRef.current.find((h) => h.cfiRange === detail.value);
+      if (!existing) return;
+      const { x, y } = getScreenCoordsForRange(detail.range);
+      setPopover({
+        x,
+        y,
+        cfiRange: existing.cfiRange,
+        quote: existing.quote ?? "",
+        existingHighlight: existing,
+      });
+    };
+
     const handleLoad = (e: Event) => {
-      const detail = (e as CustomEvent<{ doc?: Document }>).detail;
-      if (detail?.doc) {
-        detail.doc.addEventListener("keydown", handleKey);
-      }
+      const detail = (e as CustomEvent<{ doc?: Document; index?: number }>).detail;
+      const doc = detail?.doc;
+      const index = detail?.index;
+      if (!doc || typeof index !== "number") return;
+
+      doc.addEventListener("keydown", handleKey);
+
+      const handleSelection = () => {
+        const sel = doc.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          return;
+        }
+        const quote = sel.toString().trim();
+        if (!quote) return;
+        const range = sel.getRangeAt(0).cloneRange();
+        try {
+          const cfiRange = view.getCFI(index, range);
+          if (!cfiRange) return;
+          const { x, y } = getScreenCoordsForRange(range);
+          setPopover({
+            x,
+            y,
+            cfiRange,
+            quote,
+            existingHighlight: null,
+          });
+        } catch {
+          // ignore invalid CFI selection ranges
+        }
+      };
+
+      doc.addEventListener("mouseup", () => {
+        window.setTimeout(handleSelection, 10);
+      });
+      doc.addEventListener("mousedown", () => {
+        setPopover(null);
+      });
     };
 
     view.addEventListener("relocate", handleRelocate);
     view.addEventListener("load", handleLoad);
+    view.addEventListener("draw-annotation", handleDrawAnnotation);
+    view.addEventListener("create-overlay", handleCreateOverlay);
+    view.addEventListener("show-annotation", handleShowAnnotation);
     window.addEventListener("keydown", handleKey);
 
     async function loadBook() {
@@ -167,12 +297,16 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         applyRendererSettings(view!, settingsRef.current);
         setToc(view!.book?.toc ?? []);
 
+        const jumpCfi = consumePendingJumpCfi();
+        const initialLocation = jumpCfi ?? savedProgress?.cfi ?? undefined;
+
         await view!.init({
-          lastLocation: savedProgress?.cfi ?? undefined,
-          showTextStart: !savedProgress?.cfi,
+          lastLocation: initialLocation,
+          showTextStart: !initialLocation,
         });
 
         if (!cancelled) {
+          syncAllAnnotations(view!);
           setLoading(false);
         }
       } catch (err) {
@@ -189,6 +323,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       cancelled = true;
       view.removeEventListener("relocate", handleRelocate);
       view.removeEventListener("load", handleLoad);
+      view.removeEventListener("draw-annotation", handleDrawAnnotation);
+      view.removeEventListener("create-overlay", handleCreateOverlay);
+      view.removeEventListener("show-annotation", handleShowAnnotation);
       window.removeEventListener("keydown", handleKey);
       void flushProgress();
       try {
@@ -197,7 +334,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         // ignore close errors
       }
     };
-  }, [bookId, flushProgress, scheduleProgressSave]);
+  }, [bookId, consumePendingJumpCfi, flushProgress, scheduleProgressSave, syncAllAnnotations]);
 
   // Apply live theme/font/layout changes without reloading the book
   useEffect(() => {
@@ -212,6 +349,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   };
 
   const handleSelectToc = (href: string) => {
+    setPopover(null);
     void viewRef.current?.goTo(href);
   };
 
@@ -220,12 +358,94 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     void viewRef.current?.goToFraction(value);
   };
 
+  const handlePickColor = async (color: string) => {
+    const view = viewRef.current;
+    if (!popover || !view) return;
+
+    if (popover.existingHighlight) {
+      const updated = await updateHighlight({
+        id: popover.existingHighlight.id,
+        color,
+      });
+      if (updated) {
+        void view.addAnnotation({
+          value: updated.cfiRange,
+          color: updated.color,
+          style: updated.style,
+          id: updated.id,
+        });
+        setPopover({ ...popover, existingHighlight: updated });
+      }
+    } else {
+      const created = await createHighlight({
+        bookId,
+        cfiRange: popover.cfiRange,
+        quote: popover.quote,
+        chapter: chapterTitleRef.current || null,
+        color,
+        style: selectedStyle,
+      });
+      if (created) {
+        void view.addAnnotation({
+          value: created.cfiRange,
+          color: created.color,
+          style: created.style,
+          id: created.id,
+        });
+      }
+      setPopover(null);
+    }
+  };
+
+  const handleSelectStyle = async (style: HighlightStyle) => {
+    setSelectedStyle(style);
+    const view = viewRef.current;
+    if (!popover?.existingHighlight || !view) return;
+    const updated = await updateHighlight({
+      id: popover.existingHighlight.id,
+      style,
+    });
+    if (updated) {
+      void view.addAnnotation({
+        value: updated.cfiRange,
+        color: updated.color,
+        style: updated.style,
+        id: updated.id,
+      });
+      setPopover({ ...popover, existingHighlight: updated });
+    }
+  };
+
+  const handleDeleteHighlightById = async (id: string) => {
+    const target = bookHighlights.find((h) => h.id === id);
+    await deleteHighlight(id);
+    if (target && viewRef.current) {
+      void viewRef.current.deleteAnnotation({ value: target.cfiRange });
+    }
+    if (popover?.existingHighlight?.id === id) {
+      setPopover(null);
+    }
+  };
+
+  const handleChangeHighlightColorFromPanel = async (id: string, color: string) => {
+    const updated = await updateHighlight({ id, color });
+    if (updated && viewRef.current) {
+      void viewRef.current.addAnnotation({
+        value: updated.cfiRange,
+        color: updated.color,
+        style: updated.style,
+        id: updated.id,
+      });
+    }
+  };
+
   const pctDisplay = Math.round(fraction * 100);
 
   return (
     <div
       style={{ backgroundColor: palette.bg, color: palette.fg }}
       className="relative flex h-screen w-screen flex-col overflow-hidden select-none"
+      onMouseDown={() => setPopover(null)}
     >
       {/* Top Toolbar */}
       {!focusMode && (
@@ -275,6 +495,20 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           <div className="flex items-center gap-1">
             <button
               type="button"
+              aria-label="Danh sách highlight"
+              onClick={() => setShowHighlights((v) => !v)}
+              className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 ${
+                showHighlights ? "bg-black/10 dark:bg-white/15" : ""
+              }`}
+            >
+              <Highlighter className="h-4 w-4" />
+              {bookHighlights.length > 0 && (
+                <span className="tabular-nums">{bookHighlights.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
               aria-label="Tuỳ chỉnh giao diện đọc"
               onClick={() => setShowAppearance((v) => !v)}
               className={`rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10 ${
@@ -283,12 +517,15 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             >
               <Type className="h-4 w-4" />
             </button>
+
             <button
               type="button"
               aria-label="Chế độ tập trung"
               onClick={() => {
                 setShowAppearance(false);
                 setShowToc(false);
+                setShowHighlights(false);
+                setPopover(null);
                 setFocusMode(true);
               }}
               className="rounded-md p-2 hover:bg-black/5 dark:hover:bg-white/10"
@@ -330,7 +567,32 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         />
       )}
 
-      {/* Main Content Area: Optional TOC Sidebar + Foliate View */}
+      {/* Floating Highlight Toolbar */}
+      {popover && (
+        <HighlightToolbar
+          x={popover.x}
+          y={popover.y}
+          colorLabels={colorLabels}
+          selectedStyle={selectedStyle}
+          existingHighlight={popover.existingHighlight}
+          quote={popover.quote}
+          onSelectStyle={(s) => void handleSelectStyle(s)}
+          onPickColor={(c) => void handlePickColor(c)}
+          onDelete={
+            popover.existingHighlight
+              ? () => void handleDeleteHighlightById(popover.existingHighlight!.id)
+              : undefined
+          }
+          onClose={() => setPopover(null)}
+          style={{
+            backgroundColor: palette.surface,
+            borderColor: palette.border,
+            color: palette.fg,
+          }}
+        />
+      )}
+
+      {/* Main Content Area: TOC Sidebar + Foliate View + Highlights Panel */}
       <div className="relative flex flex-1 overflow-hidden">
         {showToc && !focusMode && (
           <TocSidebar
@@ -373,6 +635,22 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             className="block h-full w-full"
           />
         </div>
+
+        {showHighlights && !focusMode && (
+          <HighlightsPanel
+            highlights={bookHighlights}
+            colorLabels={colorLabels}
+            onJump={(cfi) => void viewRef.current?.goTo(cfi)}
+            onChangeColor={(id, color) => void handleChangeHighlightColorFromPanel(id, color)}
+            onDelete={(id) => void handleDeleteHighlightById(id)}
+            onClose={() => setShowHighlights(false)}
+            style={{
+              backgroundColor: palette.surface,
+              borderColor: palette.border,
+              color: palette.fg,
+            }}
+          />
+        )}
       </div>
 
       {/* Bottom Progress / Navigation Bar */}

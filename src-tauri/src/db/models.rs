@@ -56,6 +56,41 @@ pub struct ColorLabel {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Highlight {
+    pub id: String,
+    pub book_id: String,
+    pub cfi_range: String,
+    pub quote: Option<String>,
+    pub chapter: Option<String>,
+    pub color: String,
+    pub style: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateHighlightInput {
+    pub book_id: String,
+    pub cfi_range: String,
+    pub quote: Option<String>,
+    pub chapter: Option<String>,
+    pub color: String,
+    pub style: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHighlightInput {
+    pub id: String,
+    pub color: Option<String>,
+    pub style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettingEntry {
     pub key: String,
     pub value: String,

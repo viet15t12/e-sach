@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::db::models::{AppInfo, Book, ColorLabel, ImportResult, ReadingProgress, SettingEntry};
+use crate::db::models::{
+    AppInfo, Book, ColorLabel, CreateHighlightInput, Highlight, ImportResult, ReadingProgress,
+    SettingEntry, UpdateHighlightInput,
+};
 use crate::db::{Database, NewBook};
 use crate::epub;
 use crate::error::{AppError, AppResult};
@@ -35,6 +38,45 @@ pub fn set_setting(
 #[tauri::command]
 pub fn get_color_labels(db: State<'_, Database>) -> AppResult<Vec<ColorLabel>> {
     db.get_color_labels()
+}
+
+#[tauri::command]
+pub fn update_color_label(
+    db: State<'_, Database>,
+    color: String,
+    label: String,
+    hex: Option<String>,
+) -> AppResult<ColorLabel> {
+    db.update_color_label(&color, &label, hex.as_deref())
+}
+
+#[tauri::command]
+pub fn list_highlights(
+    db: State<'_, Database>,
+    book_id: Option<String>,
+) -> AppResult<Vec<Highlight>> {
+    db.list_highlights(book_id.as_deref())
+}
+
+#[tauri::command]
+pub fn create_highlight(
+    db: State<'_, Database>,
+    input: CreateHighlightInput,
+) -> AppResult<Highlight> {
+    db.create_highlight(input)
+}
+
+#[tauri::command]
+pub fn update_highlight(
+    db: State<'_, Database>,
+    input: UpdateHighlightInput,
+) -> AppResult<Highlight> {
+    db.update_highlight(input)
+}
+
+#[tauri::command]
+pub fn delete_highlight(db: State<'_, Database>, id: String) -> AppResult<()> {
+    db.delete_highlight(&id)
 }
 
 #[tauri::command]
