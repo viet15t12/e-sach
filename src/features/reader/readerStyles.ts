@@ -109,6 +109,13 @@ img, svg, video {
   max-width: 100% !important;
   height: auto !important;
 }
+img, svg image {
+  cursor: pointer !important;
+  transition: filter 150ms ease;
+}
+img:hover, svg image:hover {
+  filter: brightness(1.06);
+}
 pre, code {
   font-family: ${READER_FONTS.mono.stack} !important;
 }

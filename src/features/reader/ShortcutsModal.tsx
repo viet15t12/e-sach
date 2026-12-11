@@ -10,6 +10,7 @@ const SHORTCUT_GROUPS: { title: string; items: { keys: string; desc: string }[] 
     title: "Điều hướng",
     items: [
       { keys: "← / → hoặc Lăn chuột", desc: "Lật trang trước / sau" },
+      { keys: "Nút hông chuột (Back / Forward)", desc: "Lật trang trước / sau" },
       { keys: "PageUp / PageDown", desc: "Lật trang trước / sau" },
       { keys: "Space / Shift+Space", desc: "Trang sau / trang trước" },
       { keys: "Alt + ← / Alt + →", desc: "Quay lại / tiến tới lịch sử nhảy trang" },

@@ -166,11 +166,11 @@ export function CategoryTree({
       return (
         <div key={category.id}>
           <div
-            style={{ paddingLeft: `${6 + depth * 14}px` }}
-            className={`group flex items-center gap-1 rounded-md border-l-2 py-1 pr-1.5 text-xs transition-colors ${
+            style={{ paddingLeft: `${8 + depth * 14}px` }}
+            className={`group flex items-center gap-1.5 rounded-md border-l-2 py-1.5 pr-2 text-[13px] transition-colors ${
               isActive
                 ? "border-orange-500 bg-orange-500/15 font-medium text-orange-600 dark:text-orange-400"
-                : "border-transparent text-foreground/85 hover:border-orange-400 hover:bg-orange-500/10 hover:text-orange-600 dark:hover:text-orange-400"
+                : "border-transparent text-foreground/90 hover:border-orange-400/70 hover:bg-accent hover:text-foreground"
             }`}
           >
             <button
@@ -225,7 +225,7 @@ export function CategoryTree({
                   <span className="truncate">{category.name}</span>
                 </button>
 
-                <span className="text-[11px] tabular-nums opacity-60 group-hover:hidden">
+                <span className="text-xs tabular-nums text-muted-foreground group-hover:hidden">
                   {count}
                 </span>
 
@@ -299,7 +299,7 @@ export function CategoryTree({
     });
 
   return (
-    <aside className="w-60 shrink-0 rounded-lg border bg-card p-3 space-y-2 self-start">
+    <aside className="w-60 shrink-0 rounded-lg border bg-card p-3 space-y-2.5 self-start">
       <div className="flex items-center justify-between px-1">
         <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Danh mục sách
@@ -311,45 +311,47 @@ export function CategoryTree({
           onClick={() => startAdding(null)}
           className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <FolderPlus className="h-3.5 w-3.5" />
+          <FolderPlus className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="space-y-0.5">
+      <div className="space-y-1">
         <button
           type="button"
           onClick={() => onSelect("all")}
-          className={`flex w-full items-center justify-between rounded-md border-l-2 px-2 py-1.5 text-xs transition-colors ${
+          className={`flex w-full items-center justify-between rounded-md border-l-2 px-2.5 py-1.5 text-[13px] transition-colors ${
             selected === "all"
               ? "border-orange-500 bg-orange-500/15 font-medium text-orange-600 dark:text-orange-400"
-              : "border-transparent text-foreground/85 hover:bg-accent"
+              : "border-transparent text-foreground/90 hover:bg-accent"
           }`}
         >
-          <span className="flex items-center gap-1.5">
-            <Library className="h-3.5 w-3.5 opacity-75" />
+          <span className="flex items-center gap-2">
+            <Library className="h-4 w-4 opacity-80" />
             <span>Tất cả sách</span>
           </span>
-          <span className="tabular-nums opacity-65">{books.length}</span>
+          <span className="text-xs tabular-nums opacity-80">{books.length}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onSelect("uncategorized")}
-          className={`flex w-full items-center justify-between rounded-md border-l-2 px-2 py-1.5 text-xs transition-colors ${
-            selected === "uncategorized"
-              ? "border-orange-500 bg-orange-500/15 font-medium text-orange-600 dark:text-orange-400"
-              : "border-transparent text-foreground/85 hover:bg-accent"
-          }`}
-        >
-          <span className="flex items-center gap-1.5">
-            <Folder className="h-3.5 w-3.5 opacity-55" />
-            <span>Chưa phân loại</span>
-          </span>
-          <span className="tabular-nums opacity-65">{uncategorizedCount}</span>
-        </button>
+        {categories.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onSelect("uncategorized")}
+            className={`flex w-full items-center justify-between rounded-md border-l-2 px-2.5 py-1.5 text-[13px] transition-colors ${
+              selected === "uncategorized"
+                ? "border-orange-500 bg-orange-500/15 font-medium text-orange-600 dark:text-orange-400"
+                : "border-transparent text-foreground/90 hover:bg-accent"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Folder className="h-4 w-4 opacity-70" />
+              <span>Chưa phân loại</span>
+            </span>
+            <span className="text-xs tabular-nums opacity-80">{uncategorizedCount}</span>
+          </button>
+        )}
       </div>
 
-      <div className="border-t pt-2 space-y-0.5">
+      <div className="border-t pt-2.5 space-y-0.5">
         {addingParentId === null && (
           <form onSubmit={(e) => void submitAdd(e)} className="mb-1.5 flex items-center gap-1">
             <input
@@ -358,7 +360,7 @@ export function CategoryTree({
               onChange={(e) => setNewName(e.target.value)}
               placeholder="Tên danh mục mới..."
               autoFocus
-              className="h-7 min-w-0 flex-1 rounded border border-input bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring"
+              className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring"
             />
             <button type="submit" aria-label="Tạo" className="rounded p-1 text-emerald-600">
               <Check className="h-3.5 w-3.5" />
@@ -375,8 +377,8 @@ export function CategoryTree({
         )}
 
         {tree.length === 0 && addingParentId === undefined ? (
-          <p className="px-2 py-2 text-[11px] text-muted-foreground">
-            Chưa có danh mục. Bấm biểu tượng thư mục phía trên để tạo cây phân loại nhiều cấp.
+          <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+            Chưa có danh mục. Bấm biểu tượng thư mục phía trên để tạo phân loại nhiều cấp.
           </p>
         ) : (
           renderNodes(tree, 0)

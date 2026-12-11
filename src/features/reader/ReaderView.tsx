@@ -28,6 +28,10 @@ import type {
 } from "@/features/reader/foliate";
 import { HighlightsPanel, type ReaderPanelTab } from "@/features/reader/HighlightsPanel";
 import { HighlightToolbar } from "@/features/reader/HighlightToolbar";
+import {
+  ImageLightbox,
+  type LightboxImageItem,
+} from "@/features/reader/ImageLightbox";
 import { buildReaderCss, READER_THEMES } from "@/features/reader/readerStyles";
 import { SearchPanel, type SearchGroup } from "@/features/reader/SearchPanel";
 import { ShortcutsModal } from "@/features/reader/ShortcutsModal";
@@ -96,8 +100,119 @@ function formatRemainingTime(currentLoc: number, totalLoc: number): string | nul
   return rem > 0 ? `~${hours}g ${rem}p còn lại` : `~${hours} giờ còn lại`;
 }
 
+function getCaptionForElement(el: Element): { alt: string; caption: string } {
+  const alt = el.getAttribute("alt")?.trim() ?? el.getAttribute("aria-label")?.trim() ?? "";
+  const figCaption =
+    el.closest("figure")?.querySelector("figcaption")?.textContent?.trim() ?? "";
+  const title = el.getAttribute("title")?.trim() ?? "";
+  return {
+    alt,
+    caption: figCaption || alt || title,
+  };
+}
+
+function elementToLightboxItem(
+  el: Element,
+  frameRect: DOMRect | undefined,
+): LightboxImageItem | null {
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 48 && rect.height < 48) return null;
+
+  const originRect = {
+    left: (frameRect?.left ?? 0) + rect.left,
+    top: (frameRect?.top ?? 0) + rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+  const { alt, caption } = getCaptionForElement(el);
+
+  const tag = el.tagName.toLowerCase();
+  if (tag === "img") {
+    const img = el as HTMLImageElement;
+    const src = img.currentSrc || img.src;
+    if (!src) return null;
+    return {
+      src,
+      alt,
+      caption,
+      originRect,
+      naturalWidth: img.naturalWidth || rect.width,
+      naturalHeight: img.naturalHeight || rect.height,
+      isSvg: src.toLowerCase().includes(".svg") || src.startsWith("data:image/svg+xml"),
+    };
+  }
+
+  if (tag === "image") {
+    const href =
+      el.getAttribute("href") ||
+      el.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+    if (!href) return null;
+    return {
+      src: href,
+      alt,
+      caption,
+      originRect,
+      naturalWidth: rect.width * 2,
+      naturalHeight: rect.height * 2,
+      isSvg: href.toLowerCase().includes(".svg"),
+    };
+  }
+
+  if (tag === "svg") {
+    const cloned = el.cloneNode(true) as SVGSVGElement;
+    if (!cloned.getAttribute("xmlns")) {
+      cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    }
+    const serialized = new XMLSerializer().serializeToString(cloned);
+    const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+    return {
+      src,
+      alt,
+      caption,
+      originRect,
+      naturalWidth: rect.width * 2,
+      naturalHeight: rect.height * 2,
+      isSvg: true,
+    };
+  }
+
+  return null;
+}
+
+function collectChapterImages(
+  doc: Document,
+  clickedEl: Element,
+): { images: LightboxImageItem[]; initialIndex: number } | null {
+  const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+  const clickedItem = elementToLightboxItem(clickedEl, frameRect);
+  if (!clickedItem) return null;
+
+  const candidates = Array.from(doc.querySelectorAll("img, svg image, svg"));
+  const images: LightboxImageItem[] = [];
+  let initialIndex = 0;
+
+  for (const cand of candidates) {
+    // Skip <svg> wrapper if it contains an <image> child (avoid duplicates)
+    if (cand.tagName.toLowerCase() === "svg" && cand.querySelector("image")) {
+      continue;
+    }
+    const item = elementToLightboxItem(cand, frameRect);
+    if (!item) continue;
+    if (cand === clickedEl) {
+      initialIndex = images.length;
+    }
+    images.push(item);
+  }
+
+  if (images.length === 0) {
+    return { images: [clickedItem], initialIndex: 0 };
+  }
+  return { images, initialIndex };
+}
+
 export function ReaderView({ bookId }: ReaderViewProps) {
   const book = useAppStore((s) => s.books.find((b) => b.id === bookId) ?? null);
+  const appTheme = useAppStore((s) => s.theme);
   const allHighlights = useAppStore((s) => s.highlights);
   const allNotes = useAppStore((s) => s.notes);
   const allTags = useAppStore((s) => s.tags);
@@ -166,6 +281,13 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const lastWheelTurnRef = useRef<number>(0);
   const wheelTurningRef = useRef<boolean>(false);
   const [scrubFraction, setScrubFraction] = useState<number | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    images: LightboxImageItem[];
+    initialIndex: number;
+  } | null>(null);
+  const lightboxOpenRef = useRef<boolean>(false);
+  const lightboxOriginElRef = useRef<HTMLElement | null>(null);
+  lightboxOpenRef.current = lightbox !== null;
 
   // Full-text search state
   const [searchQuery, setSearchQuery] = useState("");
@@ -184,7 +306,23 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const quickBookmarkRef = useRef<() => Promise<void>>(async () => {});
   const quickHighlightRef = useRef<() => Promise<void>>(async () => {});
 
-  const palette = READER_THEMES[readerSettings.theme];
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, []);
+
+  const isAppDark = appTheme === "dark" || (appTheme === "system" && systemDark);
+  const chromePalette = isAppDark ? READER_THEMES.dark : READER_THEMES.light;
+  const bookPalette = READER_THEMES[readerSettings.theme];
 
   const syncAllAnnotations = useCallback((view: FoliateViewElement) => {
     for (const h of bookHighlightsRef.current) {
@@ -312,6 +450,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     };
 
     const handleWheel = (e: WheelEvent, fromBookDoc = false) => {
+      if (lightboxOpenRef.current) return;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         if (e.deltaY === 0) return;
@@ -348,7 +487,29 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     const handleWindowWheel = (e: WheelEvent) => handleWheel(e, false);
     const handleDocWheel = (e: WheelEvent) => handleWheel(e, true);
 
+    const handleSideMouseDown = (e: MouseEvent) => {
+      if (lightboxOpenRef.current) return;
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const handleSideMouseUp = (e: MouseEvent) => {
+      if (lightboxOpenRef.current) return;
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPopover(null);
+      if (e.button === 3) {
+        void view.prev();
+      } else {
+        void view.next();
+      }
+    };
+
     const handleKey = (e: KeyboardEvent) => {
+      if (lightboxOpenRef.current) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
         target instanceof HTMLInputElement ||
@@ -497,6 +658,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         });
       }
       setPopover(null);
+      setLightbox(null);
       scheduleProgressSave(nextCfi, nextFraction);
     };
 
@@ -542,6 +704,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
       doc.addEventListener("keydown", handleKey);
       doc.addEventListener("wheel", handleDocWheel, { passive: false, capture: true });
+      doc.addEventListener("mousedown", handleSideMouseDown, { capture: true });
+      doc.addEventListener("mouseup", handleSideMouseUp, { capture: true });
+      doc.addEventListener("auxclick", handleSideMouseDown, { capture: true });
 
       const handleSelection = () => {
         const sel = doc.getSelection();
@@ -573,6 +738,34 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       doc.addEventListener("mousedown", () => {
         setPopover(null);
       });
+
+      // Open Image Lightbox on clicking images/SVGs >= 48px (zero reflow, outside EPUB DOM)
+      doc.addEventListener(
+        "click",
+        (e: MouseEvent) => {
+          const target = e.target as Element | null;
+          if (!target) return;
+          const imgEl = target.closest("img, image, svg");
+          if (!imgEl) return;
+          // If clicking inside an <svg> that has an <image>, target the <image>
+          const resolvedEl =
+            imgEl.tagName.toLowerCase() === "svg" && imgEl.querySelector("image")
+              ? imgEl.querySelector("image")!
+              : imgEl;
+          const rect = resolvedEl.getBoundingClientRect();
+          if (rect.width < 48 && rect.height < 48) return; // leave small icons/links untouched
+
+          const collected = collectChapterImages(doc, resolvedEl);
+          if (!collected) return;
+
+          e.preventDefault();
+          e.stopPropagation();
+          setPopover(null);
+          lightboxOriginElRef.current = resolvedEl as HTMLElement;
+          setLightbox(collected);
+        },
+        { capture: true },
+      );
     };
 
     view.addEventListener("relocate", handleRelocate);
@@ -583,6 +776,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     view.history?.addEventListener("index-change", handleHistoryChange);
     window.addEventListener("keydown", handleKey);
     window.addEventListener("wheel", handleWindowWheel, { passive: false, capture: true });
+    window.addEventListener("mousedown", handleSideMouseDown, { capture: true });
+    window.addEventListener("mouseup", handleSideMouseUp, { capture: true });
+    window.addEventListener("auxclick", handleSideMouseDown, { capture: true });
 
     async function loadBook() {
       setLoading(true);
@@ -648,6 +844,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       view.history?.removeEventListener("index-change", handleHistoryChange);
       window.removeEventListener("keydown", handleKey);
       window.removeEventListener("wheel", handleWindowWheel, { capture: true });
+      window.removeEventListener("mousedown", handleSideMouseDown, { capture: true });
+      window.removeEventListener("mouseup", handleSideMouseUp, { capture: true });
+      window.removeEventListener("auxclick", handleSideMouseDown, { capture: true });
       if (fontSizeToastTimerRef.current !== null) {
         window.clearTimeout(fontSizeToastTimerRef.current);
       }
@@ -673,6 +872,8 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     const view = viewRef.current;
     if (!view || !view.renderer) return;
     applyRendererSettings(view, readerSettings);
+    // Close lightbox if font size/layout changes while open so origin rect never drifts
+    setLightbox(null);
   }, [readerSettings]);
 
   // Recalculate layout width whenever the reader container resizes (window or sidebars)
@@ -892,16 +1093,16 @@ export function ReaderView({ bookId }: ReaderViewProps) {
 
   return (
     <div
-      style={{ backgroundColor: palette.bg, color: palette.fg }}
-      className={`${readerSettings.theme === "dark" ? "dark " : ""}relative flex h-screen w-screen flex-col overflow-hidden select-none`}
+      style={{ backgroundColor: chromePalette.bg, color: chromePalette.fg }}
+      className={`${isAppDark ? "dark " : ""}relative flex h-screen w-screen flex-col overflow-hidden select-none`}
       onMouseDown={() => setPopover(null)}
     >
       {/* Top Toolbar */}
       {!focusMode && (
         <header
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
           }}
           className="z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b px-3"
         >
@@ -958,7 +1159,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
               </p>
               {chapterTitle && (
                 <p
-                  style={{ color: palette.muted }}
+                  style={{ color: chromePalette.muted }}
                   className="truncate text-[11px]"
                 >
                   {chapterTitle}
@@ -1091,9 +1292,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       {fontSizeToast !== null && (
         <div
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            color: palette.fg,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
+            color: chromePalette.fg,
           }}
           className="pointer-events-none fixed bottom-16 left-1/2 z-40 -translate-x-1/2 rounded-full border px-3.5 py-1 text-xs font-medium shadow-md tabular-nums"
         >
@@ -1109,9 +1310,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           aria-label="Thoát chế độ tập trung"
           onClick={() => setFocusMode(false)}
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            color: palette.fg,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
+            color: chromePalette.fg,
           }}
           className="fixed top-3 right-3 z-30 rounded-md border p-2 opacity-35 shadow transition-opacity hover:opacity-100"
         >
@@ -1126,9 +1327,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           onChange={(patch) => void updateReaderSettings(patch)}
           onClose={() => setShowAppearance(false)}
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            color: palette.fg,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
+            color: chromePalette.fg,
           }}
         />
       )}
@@ -1138,9 +1339,22 @@ export function ReaderView({ bookId }: ReaderViewProps) {
         <ShortcutsModal
           onClose={() => setShowShortcuts(false)}
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            color: palette.fg,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
+            color: chromePalette.fg,
+          }}
+        />
+      )}
+
+      {/* Image Lightbox Overlay (app-level fixed overlay, zero EPUB reflow) */}
+      {lightbox && (
+        <ImageLightbox
+          images={lightbox.images}
+          initialIndex={lightbox.initialIndex}
+          onClose={() => {
+            setLightbox(null);
+            lightboxOriginElRef.current?.focus?.();
+            lightboxOriginElRef.current = null;
           }}
         />
       )}
@@ -1164,9 +1378,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           }
           onClose={() => setPopover(null)}
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            color: palette.fg,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
+            color: chromePalette.fg,
           }}
         />
       )}
@@ -1180,14 +1394,17 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             onSelect={handleSelectToc}
             onClose={() => setShowToc(false)}
             style={{
-              backgroundColor: palette.surface,
-              borderColor: palette.border,
-              color: palette.fg,
+              backgroundColor: chromePalette.surface,
+              borderColor: chromePalette.border,
+              color: chromePalette.fg,
             }}
           />
         )}
 
-        <div className="relative flex-1 overflow-hidden">
+        <div
+          style={{ backgroundColor: bookPalette.bg, color: bookPalette.fg }}
+          className="relative flex-1 overflow-hidden"
+        >
           {loading && (
             <div className="absolute inset-0 z-10 flex items-center justify-center text-sm opacity-70">
               Đang mở sách...
@@ -1238,9 +1455,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
               setShowSearch(false);
             }}
             style={{
-              backgroundColor: palette.surface,
-              borderColor: palette.border,
-              color: palette.fg,
+              backgroundColor: chromePalette.surface,
+              borderColor: chromePalette.border,
+              color: chromePalette.fg,
             }}
           />
         )}
@@ -1294,9 +1511,9 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             }}
             onClose={() => setShowHighlights(false)}
             style={{
-              backgroundColor: palette.surface,
-              borderColor: palette.border,
-              color: palette.fg,
+              backgroundColor: chromePalette.surface,
+              borderColor: chromePalette.border,
+              color: chromePalette.fg,
             }}
           />
         )}
@@ -1306,8 +1523,8 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       {!focusMode && (
         <footer
           style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
+            backgroundColor: chromePalette.surface,
+            borderColor: chromePalette.border,
           }}
           className="z-20 flex h-11 shrink-0 items-center gap-3 border-t px-4"
         >
@@ -1346,7 +1563,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
           />
 
           <div
-            style={{ color: palette.muted }}
+            style={{ color: chromePalette.muted }}
             className="flex shrink-0 items-center gap-2 text-xs tabular-nums"
           >
             <span>{pctDisplay}%</span>
