@@ -893,7 +893,7 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   return (
     <div
       style={{ backgroundColor: palette.bg, color: palette.fg }}
-      className="relative flex h-screen w-screen flex-col overflow-hidden select-none"
+      className={`${readerSettings.theme === "dark" ? "dark " : ""}relative flex h-screen w-screen flex-col overflow-hidden select-none`}
       onMouseDown={() => setPopover(null)}
     >
       {/* Top Toolbar */}

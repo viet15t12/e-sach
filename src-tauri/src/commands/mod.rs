@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::models::{
-    AppInfo, Book, ColorLabel, CreateHighlightInput, CreateNoteInput, Highlight, ImportResult,
-    Note, ReadingProgress, SettingEntry, Tag, UpdateHighlightInput, UpdateNoteInput,
+    AppInfo, Book, Category, ColorLabel, CreateCategoryInput, CreateHighlightInput,
+    CreateNoteInput, Highlight, ImportResult, Note, ReadingProgress, SettingEntry, Tag,
+    UpdateCategoryInput, UpdateHighlightInput, UpdateNoteInput,
 };
 use crate::db::{Database, NewBook};
 use crate::epub;
@@ -129,6 +130,41 @@ pub fn export_notes(
 #[tauri::command]
 pub fn list_books(db: State<'_, Database>) -> AppResult<Vec<Book>> {
     db.list_books()
+}
+
+#[tauri::command]
+pub fn list_categories(db: State<'_, Database>) -> AppResult<Vec<Category>> {
+    db.list_categories()
+}
+
+#[tauri::command]
+pub fn create_category(
+    db: State<'_, Database>,
+    input: CreateCategoryInput,
+) -> AppResult<Category> {
+    db.create_category(input)
+}
+
+#[tauri::command]
+pub fn update_category(
+    db: State<'_, Database>,
+    input: UpdateCategoryInput,
+) -> AppResult<Category> {
+    db.update_category(input)
+}
+
+#[tauri::command]
+pub fn delete_category(db: State<'_, Database>, id: String) -> AppResult<()> {
+    db.delete_category(&id)
+}
+
+#[tauri::command]
+pub fn set_book_categories(
+    db: State<'_, Database>,
+    book_id: String,
+    category_ids: Vec<String>,
+) -> AppResult<Vec<String>> {
+    db.set_book_categories(&book_id, &category_ids)
 }
 
 #[tauri::command]

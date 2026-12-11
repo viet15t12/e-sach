@@ -5,7 +5,9 @@ import {
   type AppInfo,
   type Book,
   type BookStatus,
+  type Category,
   type ColorLabel,
+  type CreateCategoryInput,
   type CreateHighlightInput,
   type CreateNoteInput,
   type ExportFormat,
@@ -13,6 +15,7 @@ import {
   type ImportResult,
   type Note,
   type Tag,
+  type UpdateCategoryInput,
   type UpdateHighlightInput,
   type UpdateNoteInput,
 } from "@/lib/api";
@@ -56,6 +59,7 @@ interface AppState {
   readerSettings: ReaderSettings;
   appInfo: AppInfo | null;
   books: Book[];
+  categories: Category[];
   colorLabels: ColorLabel[];
   highlights: Highlight[];
   notes: Note[];
@@ -72,6 +76,10 @@ interface AppState {
   importPaths: (paths: string[]) => Promise<ImportResult | null>;
   deleteBook: (bookId: string) => Promise<void>;
   updateBookStatus: (bookId: string, status: BookStatus) => Promise<void>;
+  createCategory: (input: CreateCategoryInput) => Promise<Category | null>;
+  updateCategory: (input: UpdateCategoryInput) => Promise<Category | null>;
+  deleteCategory: (id: string) => Promise<void>;
+  setBookCategories: (bookId: string, categoryIds: string[]) => Promise<void>;
   openBook: (bookId: string, jumpCfi?: string | null) => Promise<void>;
   consumePendingJumpCfi: () => string | null;
   closeBook: () => Promise<void>;
@@ -121,6 +129,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   readerSettings: DEFAULT_READER_SETTINGS,
   appInfo: null,
   books: [],
+  categories: [],
   colorLabels: [],
   highlights: [],
   notes: [],
@@ -175,15 +184,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ loading: true, error: null });
     try {
-      const [appInfo, settings, colorLabels, books, highlights, notes, tags] = await Promise.all([
-        api.getAppInfo(),
-        api.getSettings(),
-        api.getColorLabels(),
-        api.listBooks(),
-        api.listHighlights(),
-        api.listNotes(),
-        api.listTags(),
-      ]);
+      const [appInfo, settings, colorLabels, books, categories, highlights, notes, tags] =
+        await Promise.all([
+          api.getAppInfo(),
+          api.getSettings(),
+          api.getColorLabels(),
+          api.listBooks(),
+          api.listCategories(),
+          api.listHighlights(),
+          api.listNotes(),
+          api.listTags(),
+        ]);
 
       const savedTheme = settings.find((s) => s.key === "theme")?.value;
       const theme: ThemeMode =
@@ -200,6 +211,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         appInfo,
         colorLabels,
         books,
+        categories,
         highlights,
         notes,
         tags,
@@ -255,6 +267,60 @@ export const useAppStore = create<AppState>((set, get) => ({
       await api.updateBookStatus(bookId, status);
       set((state) => ({
         books: state.books.map((b) => (b.id === bookId ? { ...b, status } : b)),
+      }));
+    } catch (err) {
+      set({ error: String(err) });
+    }
+  },
+
+  createCategory: async (input) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const created = await api.createCategory(input);
+      const categories = await api.listCategories();
+      set({ categories });
+      return created;
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
+    }
+  },
+
+  updateCategory: async (input) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const updated = await api.updateCategory(input);
+      const categories = await api.listCategories();
+      set({ categories });
+      return updated;
+    } catch (err) {
+      set({ error: String(err) });
+      return null;
+    }
+  },
+
+  deleteCategory: async (id) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.deleteCategory(id);
+      const [categories, books] = await Promise.all([
+        api.listCategories(),
+        api.listBooks(),
+      ]);
+      set({ categories, books });
+    } catch (err) {
+      set({ error: String(err) });
+    }
+  },
+
+  setBookCategories: async (bookId, categoryIds) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const saved = await api.setBookCategories(bookId, categoryIds);
+      set((state) => ({
+        books: state.books.map((b) =>
+          b.id === bookId ? { ...b, categoryIds: saved } : b,
+        ),
       }));
     } catch (err) {
       set({ error: String(err) });

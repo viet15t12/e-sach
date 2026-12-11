@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   BookOpen,
   FolderPlus,
+  FolderTree,
   LayoutGrid,
   List,
   Plus,
@@ -10,6 +11,13 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BookCategoryModal } from "@/features/library/BookCategoryModal";
+import {
+  CategoryTree,
+  getCategoryPathLabel,
+  getDescendantIds,
+  type CategorySelection,
+} from "@/features/library/CategoryTree";
 import {
   api,
   isTauriRuntime,
@@ -32,18 +40,25 @@ const STATUS_LABELS: Record<BookStatus, string> = {
 
 export function LibraryView() {
   const books = useAppStore((s) => s.books);
+  const categories = useAppStore((s) => s.categories);
   const importing = useAppStore((s) => s.importing);
   const importPaths = useAppStore((s) => s.importPaths);
   const deleteBook = useAppStore((s) => s.deleteBook);
   const updateBookStatus = useAppStore((s) => s.updateBookStatus);
+  const createCategory = useAppStore((s) => s.createCategory);
+  const updateCategory = useAppStore((s) => s.updateCategory);
+  const deleteCategory = useAppStore((s) => s.deleteCategory);
+  const setBookCategories = useAppStore((s) => s.setBookCategories);
   const openBook = useAppStore((s) => s.openBook);
 
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [selectedCategory, setSelectedCategory] = useState<CategorySelection>("all");
   const [sortBy, setSortBy] = useState<SortKey>("recent");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [isDragging, setIsDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [categorizingBook, setCategorizingBook] = useState<Book | null>(null);
 
   // Listen for native Tauri drag-and-drop of .epub files or folders
   useEffect(() => {
@@ -114,8 +129,19 @@ export function LibraryView() {
 
   const filteredBooks = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const activeCatIds =
+      selectedCategory !== "all" && selectedCategory !== "uncategorized"
+        ? getDescendantIds(categories, selectedCategory)
+        : null;
+
     const list = books.filter((b) => {
       if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (selectedCategory === "uncategorized" && (b.categoryIds?.length ?? 0) > 0) {
+        return false;
+      }
+      if (activeCatIds && !(b.categoryIds ?? []).some((cid) => activeCatIds.has(cid))) {
+        return false;
+      }
       if (!q) return true;
       const title = (b.title ?? "").toLowerCase();
       const author = (b.author ?? "").toLowerCase();
@@ -135,7 +161,7 @@ export function LibraryView() {
           return (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt);
       }
     });
-  }, [books, query, statusFilter, sortBy]);
+  }, [books, categories, query, statusFilter, selectedCategory, sortBy]);
 
   return (
     <section className="relative space-y-5">
@@ -248,45 +274,87 @@ export function LibraryView() {
         </div>
       </div>
 
-      {/* Book List / Grid */}
-      {filteredBooks.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed bg-card p-12 text-center">
-          <BookOpen className="mb-3 h-10 w-10 text-muted-foreground" />
-          <p className="font-medium">
-            {books.length === 0
-              ? "Chưa có sách nào trong thư viện"
-              : "Không tìm thấy sách phù hợp"}
-          </p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {books.length === 0
-              ? 'Bấm "Thêm sách" hoặc kéo thả file .epub vào cửa sổ để bắt đầu đọc.'
-              : "Thử thay đổi từ khoá tìm kiếm hoặc bộ lọc trạng thái."}
-          </p>
+      {/* Main Area: Multi-level Category Tree + Book Grid/List */}
+      <div className="flex flex-col gap-5 lg:flex-row">
+        <CategoryTree
+          categories={categories}
+          books={books}
+          selected={selectedCategory}
+          onSelect={setSelectedCategory}
+          onCreateCategory={async (name, parentId) => {
+            await createCategory({ name, parentId });
+          }}
+          onRenameCategory={async (id, name) => {
+            await updateCategory({ id, name });
+          }}
+          onDeleteCategory={deleteCategory}
+        />
+
+        <div className="min-w-0 flex-1">
+          {filteredBooks.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed bg-card p-12 text-center">
+              <BookOpen className="mb-3 h-10 w-10 text-muted-foreground" />
+              <p className="font-medium">
+                {books.length === 0
+                  ? "Chưa có sách nào trong thư viện"
+                  : "Không tìm thấy sách phù hợp"}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {books.length === 0
+                  ? 'Bấm "Thêm sách" hoặc kéo thả file .epub vào cửa sổ để bắt đầu đọc.'
+                  : "Thử thay đổi từ khoá tìm kiếm, danh mục hoặc bộ lọc trạng thái."}
+              </p>
+            </div>
+          ) : viewMode === "grid" ? (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
+              {filteredBooks.map((book) => (
+                <BookGridCard
+                  key={book.id}
+                  book={book}
+                  categoryLabels={(book.categoryIds ?? []).map((cid) =>
+                    getCategoryPathLabel(categories, cid),
+                  )}
+                  onOpen={() => void openBook(book.id)}
+                  onCategorize={(e) => {
+                    e.stopPropagation();
+                    setCategorizingBook(book);
+                  }}
+                  onChangeStatus={(status) => void updateBookStatus(book.id, status)}
+                  onDelete={(e) => void handleDelete(e, book)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="divide-y rounded-lg border bg-card">
+              {filteredBooks.map((book) => (
+                <BookListRow
+                  key={book.id}
+                  book={book}
+                  categoryLabels={(book.categoryIds ?? []).map((cid) =>
+                    getCategoryPathLabel(categories, cid),
+                  )}
+                  onOpen={() => void openBook(book.id)}
+                  onCategorize={(e) => {
+                    e.stopPropagation();
+                    setCategorizingBook(book);
+                  }}
+                  onChangeStatus={(status) => void updateBookStatus(book.id, status)}
+                  onDelete={(e) => void handleDelete(e, book)}
+                />
+              ))}
+            </div>
+          )}
         </div>
-      ) : viewMode === "grid" ? (
-        <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {filteredBooks.map((book) => (
-            <BookGridCard
-              key={book.id}
-              book={book}
-              onOpen={() => void openBook(book.id)}
-              onChangeStatus={(status) => void updateBookStatus(book.id, status)}
-              onDelete={(e) => void handleDelete(e, book)}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="divide-y rounded-lg border bg-card">
-          {filteredBooks.map((book) => (
-            <BookListRow
-              key={book.id}
-              book={book}
-              onOpen={() => void openBook(book.id)}
-              onChangeStatus={(status) => void updateBookStatus(book.id, status)}
-              onDelete={(e) => void handleDelete(e, book)}
-            />
-          ))}
-        </div>
+      </div>
+
+      {categorizingBook && (
+        <BookCategoryModal
+          book={categorizingBook}
+          categories={categories}
+          onSave={(cids) => setBookCategories(categorizingBook.id, cids)}
+          onCreateCategory={(name, parentId) => createCategory({ name, parentId })}
+          onClose={() => setCategorizingBook(null)}
+        />
       )}
     </section>
   );
@@ -294,12 +362,16 @@ export function LibraryView() {
 
 function BookGridCard({
   book,
+  categoryLabels,
   onOpen,
+  onCategorize,
   onChangeStatus,
   onDelete,
 }: {
   book: Book;
+  categoryLabels: string[];
   onOpen: () => void;
+  onCategorize: (e: React.MouseEvent) => void;
   onChangeStatus: (status: BookStatus) => void;
   onDelete: (e: React.MouseEvent) => void;
 }) {
@@ -336,14 +408,26 @@ function BookGridCard({
           </div>
         )}
 
-        <button
-          type="button"
-          aria-label="Xoá sách"
-          onClick={onDelete}
-          className="absolute top-2 right-2 rounded-md bg-background/85 p-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+          <button
+            type="button"
+            title="Phân loại sách"
+            aria-label="Phân loại sách"
+            onClick={onCategorize}
+            className="rounded-md bg-background/90 p-1.5 text-muted-foreground hover:text-orange-500"
+          >
+            <FolderTree className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Xoá sách"
+            aria-label="Xoá sách"
+            onClick={onDelete}
+            className="rounded-md bg-background/90 p-1.5 text-muted-foreground hover:text-destructive"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
         {/* Progress bar at bottom of cover */}
         <div className="absolute right-0 bottom-0 left-0 h-1 bg-black/20">
@@ -361,6 +445,23 @@ function BookGridCard({
         <p className="line-clamp-1 text-xs text-muted-foreground">
           {book.author ?? "Không rõ tác giả"}
         </p>
+        {categoryLabels.length > 0 && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {categoryLabels.slice(0, 2).map((lbl) => (
+              <span
+                key={lbl}
+                className="max-w-full truncate rounded bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-600 dark:text-orange-400"
+              >
+                {lbl}
+              </span>
+            ))}
+            {categoryLabels.length > 2 && (
+              <span className="text-[10px] text-muted-foreground">
+                +{categoryLabels.length - 2}
+              </span>
+            )}
+          </div>
+        )}
         <div className="mt-auto flex items-center justify-between pt-2 text-[11px] text-muted-foreground">
           <select
             value={book.status}
@@ -385,12 +486,16 @@ function BookGridCard({
 
 function BookListRow({
   book,
+  categoryLabels,
   onOpen,
+  onCategorize,
   onChangeStatus,
   onDelete,
 }: {
   book: Book;
+  categoryLabels: string[];
   onOpen: () => void;
+  onCategorize: (e: React.MouseEvent) => void;
   onChangeStatus: (status: BookStatus) => void;
   onDelete: (e: React.MouseEvent) => void;
 }) {
@@ -430,6 +535,18 @@ function BookListRow({
         <p className="truncate text-xs text-muted-foreground">
           {book.author ?? "Không rõ tác giả"}
         </p>
+        {categoryLabels.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {categoryLabels.map((lbl) => (
+              <span
+                key={lbl}
+                className="rounded bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-600 dark:text-orange-400"
+              >
+                {lbl}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-4 text-xs text-muted-foreground">
@@ -453,6 +570,15 @@ function BookListRow({
           </div>
           <span className="w-8 text-right tabular-nums">{pct}%</span>
         </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Phân loại sách"
+          aria-label="Phân loại sách"
+          onClick={onCategorize}
+        >
+          <FolderTree className="h-4 w-4 hover:text-orange-500" />
+        </Button>
         <Button variant="ghost" size="icon" aria-label="Xoá sách" onClick={onDelete}>
           <Trash2 className="h-4 w-4 hover:text-destructive" />
         </Button>

@@ -24,6 +24,29 @@ export interface Book {
   status: BookStatus;
   progressPercent: number;
   lastCfi: string | null;
+  categoryIds: string[];
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  parentId: string | null;
+  sort: number;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  deviceId: string | null;
+}
+
+export interface CreateCategoryInput {
+  name: string;
+  parentId?: string | null;
+}
+
+export interface UpdateCategoryInput {
+  id: string;
+  name?: string;
+  parentId?: string | null;
 }
 
 export interface ReadingProgress {
@@ -202,6 +225,14 @@ export const api = {
 
   // Library
   listBooks: (): Promise<Book[]> => invoke<Book[]>("list_books"),
+  listCategories: (): Promise<Category[]> => invoke<Category[]>("list_categories"),
+  createCategory: (input: CreateCategoryInput): Promise<Category> =>
+    invoke<Category>("create_category", { input }),
+  updateCategory: (input: UpdateCategoryInput): Promise<Category> =>
+    invoke<Category>("update_category", { input }),
+  deleteCategory: (id: string): Promise<void> => invoke<void>("delete_category", { id }),
+  setBookCategories: (bookId: string, categoryIds: string[]): Promise<string[]> =>
+    invoke<string[]>("set_book_categories", { bookId, categoryIds }),
   getBook: (bookId: string): Promise<Book> => invoke<Book>("get_book", { bookId }),
   importBooks: (paths: string[]): Promise<ImportResult> =>
     invoke<ImportResult>("import_books", { paths }),
