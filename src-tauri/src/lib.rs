@@ -3,6 +3,7 @@ pub mod commands;
 pub mod db;
 pub mod epub;
 pub mod error;
+pub mod pdf;
 pub mod sync;
 
 use tauri::Manager;
@@ -13,14 +14,21 @@ use crate::db::Database;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(pdf::protocol::SCHEME, pdf::protocol::handler)
         .setup(|app| {
             let app_data_dir = app
                 .path()
                 .app_data_dir()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            std::fs::create_dir_all(&app_data_dir)?;
             let db_path = app_data_dir.join("esach.sqlite");
             let database = Database::open(&db_path)?;
             app.manage(database);
+
+            let pdf_state = pdf::PdfState::init(&db_path, &app_data_dir)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            pdf::vault::cleanup_tmp(&pdf_state.vault_dir);
+            app.manage(pdf_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -56,6 +64,12 @@ pub fn run() {
             commands::get_progress,
             commands::save_progress,
             commands::read_book_file,
+            commands::pdf::pdf_import_files,
+            commands::pdf::pdf_list_documents,
+            commands::pdf::pdf_get_document,
+            commands::pdf::pdf_save_progress,
+            commands::pdf::pdf_list_folders,
+            commands::pdf::pdf_create_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running E-Sách Tauri application");
