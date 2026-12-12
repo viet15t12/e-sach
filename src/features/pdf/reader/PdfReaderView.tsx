@@ -4,6 +4,7 @@
 // chế độ màu bảo vệ mắt (Sáng/Sepia/Tối), mở PDF có mật khẩu và tự động lưu tiến độ.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -39,6 +40,7 @@ import {
 } from "@/lib/pdfApi";
 import { usePdfStore } from "@/store/usePdfStore";
 import { PDF_ANNOTATION_COLORS, type PdfAnnotationTool } from "./annotationUtils";
+import { PdfPageOrganizer } from "../editor/PdfPageOrganizer";
 import { PdfPageCanvas } from "./PdfPageCanvas";
 import { PdfSidebar } from "./PdfSidebar";
 import { PdfSignatureModal } from "./PdfSignatureModal";
@@ -89,6 +91,11 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
   const [activeColor, setActiveColor] = useState<string>(PDF_ANNOTATION_COLORS[0].hex);
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
   const [pendingImageDataUrl, setPendingImageDataUrl] = useState<string | null>(null);
+
+  // P4: Quản lý trang (lopdf) & Xuất PDF nhúng chú thích (pdf-lib)
+  const [organizerOpen, setOrganizerOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   // Lịch sử nhảy trang (Alt+← / Alt+→)
   const [history, setHistory] = useState<number[]>([1]);
@@ -606,6 +613,27 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
     setBookmarks((prev) => prev.filter((b) => b.id !== id));
   }, []);
 
+  // P4: Xuất PDF mới có nhúng vĩnh viễn chú thích (lazy-load pdf-lib + fontkit)
+  const handleExportFlattened = useCallback(async () => {
+    const picked = await save({
+      defaultPath: `${docMeta?.title ?? "document"}-annotated.pdf`,
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (!picked) return;
+    setExporting(true);
+    setExportNotice("Đang xuất PDF kèm chú thích (font Unicode tiếng Việt)…");
+    try {
+      const mod = await import("../editor/pdfExportFlatten");
+      const bytes = await mod.exportFlattenedPdf(docId, annotations);
+      await pdfApi.writeExportedFile(picked, bytes, null);
+      setExportNotice(`Đã xuất PDF kèm ${annotations.length} chú thích → ${picked}`);
+    } catch (e) {
+      setExportNotice(`Lỗi xuất PDF: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  }, [docId, docMeta?.title, annotations]);
+
   // Nhóm chú thích theo số trang để render O(1) mỗi trang
   const annotationsByPage = useMemo(() => {
     const map = new Map<number, PdfAnnotation[]>();
@@ -665,6 +693,9 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
           });
         }}
         onToggleBookmark={() => void handleToggleBookmark()}
+        onOpenOrganizer={() => setOrganizerOpen(true)}
+        onExportFlattened={() => void handleExportFlattened()}
+        exporting={exporting}
         onGoBack={goBackHistory}
         onGoForward={goForwardHistory}
         onGoToPage={(p) => navigateToPage(p)}
@@ -736,6 +767,20 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
               />
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Thông báo xuất PDF P4 */}
+      {exportNotice && (
+        <div className="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-1.5 text-xs text-muted-foreground">
+          <span>{exportNotice}</span>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="rounded p-0.5 hover:bg-accent"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -1005,6 +1050,21 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
             setSignatureModalOpen(false);
           }}
           onClose={() => setSignatureModalOpen(false)}
+        />
+      )}
+
+      {organizerOpen && engine && (
+        <PdfPageOrganizer
+          docId={docId}
+          docTitle={docMeta?.title ?? "Tài liệu PDF"}
+          folderId={docMeta?.folderId ?? null}
+          engine={engine}
+          onClose={() => setOrganizerOpen(false)}
+          onOverwritten={() => {
+            setOrganizerOpen(false);
+            initialRestoredRef.current = false;
+            void openWithPassword();
+          }}
         />
       )}
     </div>

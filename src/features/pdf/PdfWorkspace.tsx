@@ -3,10 +3,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { Upload, X } from "lucide-react";
 import { isTauriRuntime } from "@/lib/api";
-import { type PdfFolder } from "@/lib/pdfApi";
+import { pdfApi, type PdfFolder } from "@/lib/pdfApi";
 import { usePdfStore } from "@/store/usePdfStore";
+import { PdfMergeModal } from "./editor/PdfMergeModal";
 import { PdfDocumentGrid } from "./library/PdfDocumentGrid";
 import { PdfImportBar } from "./library/PdfImportBar";
 import { VirtualFolderTree } from "./library/VirtualFolderTree";
@@ -17,6 +19,8 @@ export default function PdfWorkspace() {
   const s = usePdfStore();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [osDragging, setOsDragging] = useState(false);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   useEffect(() => {
     void s.refresh();
@@ -144,6 +148,39 @@ export default function PdfWorkspace() {
     }
   }
 
+  async function handleExportBackup() {
+    const out = await save({
+      defaultPath: "esach-pdf-backup.json",
+      filters: [{ name: "JSON Backup", extensions: ["json"] }],
+    });
+    if (!out) return;
+    try {
+      const r = await pdfApi.exportBackup(out);
+      setBackupNotice(
+        `Đã xuất sao lưu PDF (${r.folders} thư mục, ${r.documents} tài liệu, ${r.annotations} chú thích, ${r.bookmarks} bookmark).`,
+      );
+    } catch (e) {
+      setBackupNotice(`Xuất sao lưu lỗi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function handleImportBackup() {
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "JSON Backup", extensions: ["json"] }],
+    });
+    if (!picked || Array.isArray(picked)) return;
+    try {
+      const r = await pdfApi.importBackup(picked);
+      setBackupNotice(
+        `Đã gộp sao lưu PDF (${r.folders} thư mục, ${r.documents} tài liệu, ${r.progress} tiến độ, ${r.annotations} chú thích, ${r.bookmarks} bookmark).`,
+      );
+      await s.refresh();
+    } catch (e) {
+      setBackupNotice(`Nhập sao lưu lỗi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   const dropDestinationName =
     s.activeView === "folder" && s.activeFolderId
       ? (folderMap.get(s.activeFolderId)?.name ?? "Thư mục hiện tại")
@@ -231,7 +268,23 @@ export default function PdfWorkspace() {
           onLayoutChange={(layout) => s.setLayout(layout)}
           onStorageModeChange={(mode) => s.setStorageMode(mode)}
           onImportPaths={(paths) => s.importPaths(paths)}
+          onOpenMerge={() => setMergeModalOpen(true)}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
         />
+
+        {backupNotice && (
+          <div className="flex items-center justify-between rounded-md border border-border bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground">
+            <span>{backupNotice}</span>
+            <button
+              type="button"
+              onClick={() => setBackupNotice(null)}
+              className="rounded p-0.5 hover:bg-accent"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {s.importProgress && (
           <div className="flex items-center gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
@@ -318,6 +371,15 @@ export default function PdfWorkspace() {
         />
       </div>
       </div>
+
+      {mergeModalOpen && (
+        <PdfMergeModal
+          libraryDocs={s.documents}
+          activeFolderId={s.activeView === "folder" ? s.activeFolderId : null}
+          onClose={() => setMergeModalOpen(false)}
+          onMerged={() => s.refresh()}
+        />
+      )}
     </div>
   );
 }

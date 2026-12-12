@@ -4,12 +4,15 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Archive,
+  Download,
   FolderInput,
+  Layers,
   LayoutGrid,
   Link2,
   List,
   Plus,
   Search,
+  Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { type PdfStorageMode } from "@/lib/pdfApi";
@@ -26,6 +29,9 @@ interface PdfImportBarProps {
   onLayoutChange: (layout: PdfLibraryLayout) => void;
   onStorageModeChange: (mode: PdfStorageMode) => void;
   onImportPaths: (paths: string[]) => Promise<void>;
+  onOpenMerge: () => void;
+  onExportBackup: () => Promise<void>;
+  onImportBackup: () => Promise<void>;
 }
 
 export function PdfImportBar({
@@ -39,6 +45,9 @@ export function PdfImportBar({
   onLayoutChange,
   onStorageModeChange,
   onImportPaths,
+  onOpenMerge,
+  onExportBackup,
+  onImportBackup,
 }: PdfImportBarProps) {
   async function pickFiles() {
     const picked = await open({
@@ -75,6 +84,35 @@ export function PdfImportBar({
         <FolderInput className="h-4 w-4" />
         <span>Thêm thư mục…</span>
       </Button>
+
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={onOpenMerge}
+        title="Ghép PDF đa định dạng (theo thứ tự file hoặc theo từng trang)"
+      >
+        <Layers className="h-4 w-4" />
+        <span>Ghép PDF</span>
+      </Button>
+
+      <div className="flex items-center rounded-md border border-input bg-muted/40 p-0.5">
+        <button
+          type="button"
+          onClick={() => void onExportBackup()}
+          title="Xuất sao lưu kho PDF (.json, không kèm file PDF gốc)"
+          className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+        >
+          <Download className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void onImportBackup()}
+          title="Nhập sao lưu kho PDF (.json, gộp Last-Writer-Wins)"
+          className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+        >
+          <Upload className="h-3.5 w-3.5" />
+        </button>
+      </div>
 
       {/* Chế độ lưu file: Kho nội bộ (vault) vs Tham chiếu (link) */}
       <div
@@ -166,3 +204,4 @@ export function PdfImportBar({
     </div>
   );
 }
+

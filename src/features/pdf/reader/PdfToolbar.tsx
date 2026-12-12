@@ -10,9 +10,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
   FileText,
   Highlighter,
   History,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Moon,
@@ -47,6 +49,9 @@ interface PdfToolbarProps {
   onToggleSearch: () => void;
   onToggleAnnotateBar: () => void;
   onToggleBookmark: () => void;
+  onOpenOrganizer: () => void;
+  onExportFlattened: () => void;
+  exporting?: boolean;
   onGoBack: () => void;
   onGoForward: () => void;
   onGoToPage: (page: number) => void;
@@ -76,6 +81,9 @@ export function PdfToolbar({
   onToggleSearch,
   onToggleAnnotateBar,
   onToggleBookmark,
+  onOpenOrganizer,
+  onExportFlattened,
+  exporting = false,
   onGoBack,
   onGoForward,
   onGoToPage,
@@ -338,6 +346,27 @@ export function PdfToolbar({
           <Bookmark
             className={`h-4 w-4 ${isPageBookmarked ? "fill-amber-500 text-amber-500" : ""}`}
           />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={onOpenOrganizer}
+          title="Quản lý & Sửa trang PDF (Xoay, Xoá, Sắp xếp, Chèn trang trắng, Tách)"
+        >
+          <LayoutGrid className="h-4 w-4" />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          disabled={exporting}
+          onClick={onExportFlattened}
+          title="Xuất PDF mới có nhúng chú thích (Flatten Export)"
+        >
+          <Download className="h-4 w-4" />
         </Button>
 
         <Button
