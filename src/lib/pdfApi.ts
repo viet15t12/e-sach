@@ -56,6 +56,24 @@ export interface PdfBookmark {
   updatedAt: number;
 }
 
+export type PdfPageOpSpec =
+  | { kind: "page"; sourcePage: number; rotateDelta?: number }
+  | { kind: "blank"; width?: number; height?: number };
+
+export interface PdfEditOutput {
+  outputPath: string;
+  pageCount: number;
+  importedDoc: PdfDocument | null;
+}
+
+export interface PdfBackupReport {
+  folders: number;
+  documents: number;
+  progress: number;
+  annotations: number;
+  bookmarks: number;
+}
+
 export interface PdfDocument {
   id: string;
   hash: string;
@@ -189,6 +207,52 @@ export const pdfApi = {
     invoke<PdfBookmark>("pdf_update_bookmark", { id, title }),
 
   deleteBookmark: (id: string) => invoke<void>("pdf_delete_bookmark", { id }),
+
+  applyPageOps: (params: {
+    docId: string;
+    ops: PdfPageOpSpec[];
+    overwrite: boolean;
+    outputPath?: string | null;
+    addToFolderId?: string | null;
+  }) =>
+    invoke<PdfEditOutput>("pdf_apply_page_ops", {
+      docId: params.docId,
+      ops: params.ops,
+      overwrite: params.overwrite,
+      outputPath: params.outputPath ?? null,
+      addToFolderId: params.addToFolderId ?? null,
+    }),
+
+  splitDocument: (params: {
+    docId: string;
+    rangeSpec: string;
+    outputPath: string;
+    addToFolderId?: string | null;
+  }) =>
+    invoke<PdfEditOutput>("pdf_split_document", {
+      docId: params.docId,
+      rangeSpec: params.rangeSpec,
+      outputPath: params.outputPath,
+      addToFolderId: params.addToFolderId ?? null,
+    }),
+
+  writeExportedFile: (outputPath: string, bytes: Uint8Array, addToFolderId?: string | null) =>
+    invoke<PdfEditOutput>("pdf_write_exported_file", {
+      outputPath,
+      bytes: Array.from(bytes),
+      addToFolderId: addToFolderId ?? null,
+    }),
+
+  readRawFile: async (path: string): Promise<Uint8Array> => {
+    const buf = await invoke<ArrayBuffer>("pdf_read_raw_file", { path });
+    return new Uint8Array(buf);
+  },
+
+  exportBackup: (outputPath: string) =>
+    invoke<PdfBackupReport>("pdf_export_backup", { outputPath }),
+
+  importBackup: (inputPath: string) =>
+    invoke<PdfBackupReport>("pdf_import_backup", { inputPath }),
 
   onImportProgress: (cb: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number }>("pdf://import-progress", (e) => cb(e.payload)),
