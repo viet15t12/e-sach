@@ -4,8 +4,6 @@ import { Button } from "@/components/ui/button";
 import { LibraryView } from "@/features/library/LibraryView";
 import { NotesView } from "@/features/notes/NotesView";
 import PdfWorkspace from "@/features/pdf/PdfWorkspace";
-import { PdfReaderView } from "@/features/pdf/reader/PdfReaderView";
-import { PdfTabBar } from "@/features/pdf/reader/PdfTabBar";
 import { ReaderView } from "@/features/reader/ReaderView";
 import { SettingsView } from "@/features/settings/SettingsView";
 import {
@@ -14,7 +12,6 @@ import {
   type NavSection,
   type ThemeMode,
 } from "@/store/useAppStore";
-import { usePdfStore } from "@/store/usePdfStore";
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Library }[] = [
   { id: "library", label: "Thư viện", icon: Library },
@@ -26,10 +23,6 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Library }[] = [
 export default function App() {
   const activeSection = useAppStore((s) => s.activeSection);
   const activeBookId = useAppStore((s) => s.activeBookId);
-  const openPdfTabs = usePdfStore((s) => s.openTabs);
-  const activePdfTabId = usePdfStore((s) => s.activeTabId);
-  const switchPdfTab = usePdfStore((s) => s.switchTab);
-  const closePdfTab = usePdfStore((s) => s.closeTab);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -57,27 +50,6 @@ export default function App() {
 
   if (activeBookId) {
     return <ReaderView bookId={activeBookId} />;
-  }
-
-  if (activePdfTabId) {
-    return (
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
-        <PdfTabBar
-          tabs={openPdfTabs}
-          activeTabId={activePdfTabId}
-          onSelectLibrary={() => void switchPdfTab(null)}
-          onSelectTab={(id) => void switchPdfTab(id)}
-          onCloseTab={(id) => void closePdfTab(id)}
-        />
-        <div className="min-h-0 flex-1">
-          <PdfReaderView
-            key={activePdfTabId}
-            docId={activePdfTabId}
-            onClose={() => void switchPdfTab(null)}
-          />
-        </div>
-      </div>
-    );
   }
 
   return (

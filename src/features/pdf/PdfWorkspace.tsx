@@ -10,6 +10,7 @@ import { usePdfStore } from "@/store/usePdfStore";
 import { PdfDocumentGrid } from "./library/PdfDocumentGrid";
 import { PdfImportBar } from "./library/PdfImportBar";
 import { VirtualFolderTree } from "./library/VirtualFolderTree";
+import { PdfReaderView } from "./reader/PdfReaderView";
 import { PdfTabBar } from "./reader/PdfTabBar";
 
 export default function PdfWorkspace() {
@@ -148,14 +149,37 @@ export default function PdfWorkspace() {
       ? (folderMap.get(s.activeFolderId)?.name ?? "Thư mục hiện tại")
       : "Chưa phân loại";
 
+  const openTabs = s.openTabs ?? [];
+  const activeTabId = s.activeTabId ?? null;
+
   return (
     <div className="relative flex h-full flex-col gap-3">
+      {/* Trình đọc PDF toàn màn hình (giữ nguyên trạng thái cây thư mục ảo phía sau) */}
+      {activeTabId && (
+        <div className="fixed inset-0 z-50 flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+          <PdfTabBar
+            tabs={openTabs}
+            activeTabId={activeTabId}
+            onSelectLibrary={() => void s.switchTab(null)}
+            onSelectTab={(id) => void s.switchTab(id)}
+            onCloseTab={(id) => void s.closeTab(id)}
+          />
+          <div className="min-h-0 flex-1">
+            <PdfReaderView
+              key={activeTabId}
+              docId={activeTabId}
+              onClose={() => void s.switchTab(null)}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Hiện thanh tab ngay trong Thư viện khi đang có file PDF mở song song */}
-      {s.openTabs.length > 0 && (
+      {!activeTabId && openTabs.length > 0 && (
         <div className="-mx-6 -mt-6">
           <PdfTabBar
-            tabs={s.openTabs}
-            activeTabId={s.activeTabId}
+            tabs={openTabs}
+            activeTabId={null}
             onSelectLibrary={() => void s.switchTab(null)}
             onSelectTab={(id) => void s.switchTab(id)}
             onCloseTab={(id) => void s.closeTab(id)}

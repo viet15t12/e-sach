@@ -44,14 +44,14 @@ export function PdfTabBar({
   }, [tabs, activeTabId, onSelectLibrary, onSelectTab, onCloseTab]);
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/40 px-2 text-xs">
+    <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/40 px-2 text-xs">
       {/* Tab cố định: Thư viện PDF (cây thư mục ảo) */}
       <button
         type="button"
         onClick={onSelectLibrary}
-        className={`flex shrink-0 items-center gap-1.5 rounded-t-md border px-2.5 py-1.5 transition-colors ${
+        className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 transition-colors ${
           activeTabId === null
-            ? "border-border border-b-card bg-card font-medium text-foreground shadow-xs"
+            ? "border-border bg-card font-medium text-foreground shadow-xs"
             : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
         }`}
       >
@@ -65,7 +65,6 @@ export function PdfTabBar({
         return (
           <div
             key={tab.docId}
-            onClick={() => onSelectTab(tab.docId)}
             onMouseDown={(e) => {
               // Bấm chuột giữa để đóng tab nhanh
               if (e.button === 1) {
@@ -73,23 +72,26 @@ export function PdfTabBar({
                 onCloseTab(tab.docId);
               }
             }}
-            title={tab.title}
-            className={`group flex max-w-52 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border px-2.5 py-1.5 transition-colors ${
+            className={`group flex max-w-56 shrink-0 items-center rounded-md border transition-colors ${
               isActive
-                ? "border-border border-b-card bg-card font-medium text-foreground shadow-xs"
+                ? "border-border bg-card font-medium text-foreground shadow-xs"
                 : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
             }`}
           >
-            <PdfFileSvg className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{tab.title}</span>
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onCloseTab(tab.docId);
-              }}
+              onClick={() => onSelectTab(tab.docId)}
+              title={tab.title}
+              className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-2.5 pr-1 text-left"
+            >
+              <PdfFileSvg className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.title}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCloseTab(tab.docId)}
               title="Đóng tab (Ctrl+W)"
-              className="ml-0.5 rounded p-0.5 text-muted-foreground opacity-70 hover:bg-destructive/15 hover:text-destructive hover:opacity-100"
+              className="mr-1 shrink-0 rounded p-0.5 text-muted-foreground opacity-75 hover:bg-destructive/15 hover:text-destructive hover:opacity-100"
             >
               <X className="h-3 w-3" />
             </button>
