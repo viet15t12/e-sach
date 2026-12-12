@@ -80,6 +80,14 @@ pub fn run() {
             commands::pdf::pdf_rename_folder,
             commands::pdf::pdf_move_folder,
             commands::pdf::pdf_delete_folder,
+            commands::pdf::pdf_list_annotations,
+            commands::pdf::pdf_create_annotation,
+            commands::pdf::pdf_update_annotation,
+            commands::pdf::pdf_delete_annotation,
+            commands::pdf::pdf_list_bookmarks,
+            commands::pdf::pdf_create_bookmark,
+            commands::pdf::pdf_update_bookmark,
+            commands::pdf::pdf_delete_bookmark,
         ])
         .run(tauri::generate_context!())
         .expect("error while running E-Sách Tauri application");

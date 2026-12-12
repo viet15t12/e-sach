@@ -95,6 +95,58 @@ pub struct PdfFolder {
     pub sort: i64,
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfAnnotation {
+    pub id: String,
+    pub doc_id: String,
+    pub page: i64,
+    #[serde(rename = "type")]
+    pub ann_type: String,
+    pub color: String,
+    pub opacity: f64,
+    pub payload_json: String,
+    pub quote: Option<String>,
+    pub body_md: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePdfAnnotationInput {
+    pub doc_id: String,
+    pub page: i64,
+    #[serde(rename = "type")]
+    pub ann_type: String,
+    pub color: Option<String>,
+    pub opacity: Option<f64>,
+    pub payload_json: String,
+    pub quote: Option<String>,
+    pub body_md: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePdfAnnotationInput {
+    pub id: String,
+    pub color: Option<String>,
+    pub opacity: Option<f64>,
+    pub payload_json: Option<String>,
+    pub body_md: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfBookmark {
+    pub id: String,
+    pub doc_id: String,
+    pub page: i64,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Serialize)]
 pub struct ImportFailure {
     pub path: String,
@@ -682,6 +734,278 @@ fn delete_folder_inner(db: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ============================================================================
+// P3: Chú thích không phá huỷ (pdf_annotations) & Bookmark trang (pdf_bookmarks)
+// ============================================================================
+
+fn row_to_annotation(r: &Row) -> rusqlite::Result<PdfAnnotation> {
+    Ok(PdfAnnotation {
+        id: r.get(0)?,
+        doc_id: r.get(1)?,
+        page: r.get(2)?,
+        ann_type: r.get(3)?,
+        color: r.get(4)?,
+        opacity: r.get(5)?,
+        payload_json: r.get(6)?,
+        quote: r.get(7)?,
+        body_md: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
+const ANN_COLS: &str =
+    "id, doc_id, page, type, color, opacity, payload_json, quote, body_md, created_at, updated_at";
+
+#[tauri::command]
+pub fn pdf_list_annotations(
+    state: State<'_, PdfState>,
+    doc_id: String,
+) -> Result<Vec<PdfAnnotation>, String> {
+    let db = lock(&state)?;
+    list_annotations_inner(&db, &doc_id)
+}
+
+fn list_annotations_inner(db: &Connection, doc_id: &str) -> Result<Vec<PdfAnnotation>, String> {
+    let mut stmt = db
+        .prepare(&format!(
+            "SELECT {ANN_COLS} FROM pdf_annotations
+             WHERE doc_id = ?1 AND deleted_at IS NULL
+             ORDER BY page ASC, created_at ASC"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([doc_id], row_to_annotation)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pdf_create_annotation(
+    state: State<'_, PdfState>,
+    input: CreatePdfAnnotationInput,
+) -> Result<PdfAnnotation, String> {
+    let db = lock(&state)?;
+    create_annotation_inner(&db, input)
+}
+
+fn create_annotation_inner(
+    db: &Connection,
+    input: CreatePdfAnnotationInput,
+) -> Result<PdfAnnotation, String> {
+    let valid_types = [
+        "highlight",
+        "underline",
+        "strikeout",
+        "note",
+        "textbox",
+        "ink",
+        "shape",
+        "image",
+    ];
+    if !valid_types.contains(&input.ann_type.as_str()) {
+        return Err(format!("loại chú thích không hợp lệ: {}", input.ann_type));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let color = input.color.unwrap_or_else(|| "#FDE047".to_string());
+    let opacity = input.opacity.unwrap_or(0.4);
+    let body_md = input.body_md.unwrap_or_default();
+
+    db.execute(
+        "INSERT INTO pdf_annotations
+           (id, doc_id, page, type, color, opacity, payload_json, quote, body_md, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        params![
+            id,
+            input.doc_id,
+            input.page,
+            input.ann_type,
+            color,
+            opacity,
+            input.payload_json,
+            input.quote,
+            body_md,
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    db.query_row(
+        &format!("SELECT {ANN_COLS} FROM pdf_annotations WHERE id = ?1"),
+        [&id],
+        row_to_annotation,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pdf_update_annotation(
+    state: State<'_, PdfState>,
+    input: UpdatePdfAnnotationInput,
+) -> Result<PdfAnnotation, String> {
+    let db = lock(&state)?;
+    update_annotation_inner(&db, input)
+}
+
+fn update_annotation_inner(
+    db: &Connection,
+    input: UpdatePdfAnnotationInput,
+) -> Result<PdfAnnotation, String> {
+    let changed = db
+        .execute(
+            "UPDATE pdf_annotations
+             SET color = COALESCE(?2, color),
+                 opacity = COALESCE(?3, opacity),
+                 payload_json = COALESCE(?4, payload_json),
+                 body_md = COALESCE(?5, body_md),
+                 updated_at = ?6
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![
+                input.id,
+                input.color,
+                input.opacity,
+                input.payload_json,
+                input.body_md,
+                now_ms()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("không tìm thấy chú thích".into());
+    }
+    db.query_row(
+        &format!("SELECT {ANN_COLS} FROM pdf_annotations WHERE id = ?1"),
+        [&input.id],
+        row_to_annotation,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pdf_delete_annotation(state: State<'_, PdfState>, id: String) -> Result<(), String> {
+    let db = lock(&state)?;
+    delete_annotation_inner(&db, &id)
+}
+
+fn delete_annotation_inner(db: &Connection, id: &str) -> Result<(), String> {
+    let now = now_ms();
+    db.execute(
+        "UPDATE pdf_annotations SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn row_to_bookmark(r: &Row) -> rusqlite::Result<PdfBookmark> {
+    Ok(PdfBookmark {
+        id: r.get(0)?,
+        doc_id: r.get(1)?,
+        page: r.get(2)?,
+        title: r.get(3)?,
+        created_at: r.get(4)?,
+        updated_at: r.get(5)?,
+    })
+}
+
+#[tauri::command]
+pub fn pdf_list_bookmarks(
+    state: State<'_, PdfState>,
+    doc_id: String,
+) -> Result<Vec<PdfBookmark>, String> {
+    let db = lock(&state)?;
+    list_bookmarks_inner(&db, &doc_id)
+}
+
+fn list_bookmarks_inner(db: &Connection, doc_id: &str) -> Result<Vec<PdfBookmark>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT id, doc_id, page, title, created_at, updated_at FROM pdf_bookmarks
+             WHERE doc_id = ?1 AND deleted_at IS NULL
+             ORDER BY page ASC, created_at ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([doc_id], row_to_bookmark)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pdf_create_bookmark(
+    state: State<'_, PdfState>,
+    doc_id: String,
+    page: i64,
+    title: Option<String>,
+) -> Result<PdfBookmark, String> {
+    let db = lock(&state)?;
+    create_bookmark_inner(&db, &doc_id, page, title.as_deref().unwrap_or(""))
+}
+
+fn create_bookmark_inner(
+    db: &Connection,
+    doc_id: &str,
+    page: i64,
+    title: &str,
+) -> Result<PdfBookmark, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let title = title.trim();
+    db.execute(
+        "INSERT INTO pdf_bookmarks (id, doc_id, page, title, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        params![id, doc_id, page, title, now],
+    )
+    .map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT id, doc_id, page, title, created_at, updated_at FROM pdf_bookmarks WHERE id = ?1",
+        [&id],
+        row_to_bookmark,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pdf_update_bookmark(
+    state: State<'_, PdfState>,
+    id: String,
+    title: String,
+) -> Result<PdfBookmark, String> {
+    let db = lock(&state)?;
+    let changed = db
+        .execute(
+            "UPDATE pdf_bookmarks SET title = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
+            params![id, title.trim(), now_ms()],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("không tìm thấy bookmark".into());
+    }
+    db.query_row(
+        "SELECT id, doc_id, page, title, created_at, updated_at FROM pdf_bookmarks WHERE id = ?1",
+        [&id],
+        row_to_bookmark,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pdf_delete_bookmark(state: State<'_, PdfState>, id: String) -> Result<(), String> {
+    let db = lock(&state)?;
+    delete_bookmark_inner(&db, &id)
+}
+
+fn delete_bookmark_inner(db: &Connection, id: &str) -> Result<(), String> {
+    let now = now_ms();
+    db.execute(
+        "UPDATE pdf_bookmarks SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,6 +1085,59 @@ mod tests {
             .expect("should restore soft-deleted doc");
         assert_eq!(restored.id, doc.id);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn annotations_and_bookmarks_crud() {
+        let (state, root) = test_state("ann_bm_crud");
+        let sample_pdf = root.join("study.pdf");
+        std::fs::write(&sample_pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let meta = metadata::read_pdf_meta(&sample_pdf).unwrap();
+        let doc = import_with_meta(&state, &sample_pdf, meta, None, false)
+            .unwrap()
+            .unwrap();
+
+        let db = state.db.lock().unwrap();
+        let ann = create_annotation_inner(
+            &db,
+            CreatePdfAnnotationInput {
+                doc_id: doc.id.clone(),
+                page: 2,
+                ann_type: "highlight".into(),
+                color: Some("#FDE047".into()),
+                opacity: Some(0.45),
+                payload_json: r#"{"rects":[{"x":0.1,"y":0.2,"w":0.5,"h":0.03}]}"#.into(),
+                quote: Some("Kiến trúc đường ống".into()),
+                body_md: Some("Cần nhớ phần này".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(list_annotations_inner(&db, &doc.id).unwrap().len(), 1);
+
+        let updated = update_annotation_inner(
+            &db,
+            UpdatePdfAnnotationInput {
+                id: ann.id.clone(),
+                color: Some("#86EFAC".into()),
+                opacity: None,
+                payload_json: None,
+                body_md: Some("Đã cập nhật ghi chú".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.color, "#86EFAC");
+        assert_eq!(updated.body_md, "Đã cập nhật ghi chú");
+
+        delete_annotation_inner(&db, &ann.id).unwrap();
+        assert!(list_annotations_inner(&db, &doc.id).unwrap().is_empty());
+
+        let bm = create_bookmark_inner(&db, &doc.id, 5, "Chương 2").unwrap();
+        assert_eq!(list_bookmarks_inner(&db, &doc.id).unwrap().len(), 1);
+        delete_bookmark_inner(&db, &bm.id).unwrap();
+        assert!(list_bookmarks_inner(&db, &doc.id).unwrap().is_empty());
+
+        drop(db);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
