@@ -98,7 +98,6 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
         pdfApi.listDocuments(null, ""),
       ]);
       set({ folders, documents, loading: false });
-      get().scheduleMissingThumbnails();
     } catch (e) {
       set({ loading: false, error: msg(e) });
     }
@@ -288,7 +287,6 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
         documents: s.documents.map((d) => (d.id === id ? updated : d)),
         error: null,
       }));
-      get().scheduleMissingThumbnails();
     } catch (e) {
       set({ error: msg(e) });
     }

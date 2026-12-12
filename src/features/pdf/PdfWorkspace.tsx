@@ -89,6 +89,9 @@ export default function PdfWorkspace() {
       if (s.activeView === "favorites" && !d.isFavorite) return false;
       if (s.activeView === "uncategorized" && d.folderId !== null) return false;
       if (s.activeView === "folder" && d.folderId !== s.activeFolderId) return false;
+      // Ở góc nhìn gốc kiểu trình quản lý file (không tìm kiếm): chỉ hiện file ở cấp gốc
+      // (file đã chuyển vào thư mục ảo sẽ nằm gọn bên trong thư mục đó).
+      if (s.activeView === "all" && !q && d.folderId !== null) return false;
 
       if (q) {
         const folderName = d.folderId ? (folderMap.get(d.folderId)?.name ?? "") : "";

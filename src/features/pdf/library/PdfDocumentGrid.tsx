@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { pdfThumbUrl, type PdfDocument, type PdfFolder } from "@/lib/pdfApi";
+import { type PdfDocument, type PdfFolder } from "@/lib/pdfApi";
 import { type PdfLibraryLayout, type PdfNavView } from "@/store/usePdfStore";
 import { DRAG_DOC_MIME, DRAG_FOLDER_MIME, FolderSvg, PdfFileSvg } from "./PdfIcons";
 
@@ -33,28 +33,15 @@ const fmtDate = (ms: number | null) => {
   return d.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
 };
 
-function PdfThumbImage({ doc, className }: { doc: PdfDocument; className?: string }) {
-  const [failed, setFailed] = useState(false);
-
-  if (!doc.thumbPath || failed) {
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-muted/40">
-        <PdfFileSvg className="h-12 w-12" />
-        <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-          {doc.pageCount > 0 ? `${doc.pageCount} trang` : "PDF"}
-        </span>
-      </div>
-    );
-  }
-
+/** Khung biểu tượng SVG nhẹ cho file PDF ở chế độ Lưới (không render ảnh trang 1). */
+function PdfCardVisual({ doc }: { doc: PdfDocument }) {
   return (
-    <img
-      src={pdfThumbUrl(doc.id)}
-      alt={doc.title}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className={className ?? "h-full w-full object-cover object-top"}
-    />
+    <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-muted/25 transition-colors group-hover:bg-muted/40">
+      <PdfFileSvg className="h-14 w-14 transition-transform group-hover:scale-105" />
+      <span className="text-[11px] font-medium text-muted-foreground">
+        {doc.pageCount > 0 ? `${doc.pageCount} trang` : "PDF"}
+      </span>
+    </div>
   );
 }
 
@@ -269,9 +256,9 @@ export function PdfDocumentGrid({
                 }}
                 className="group relative flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-all hover:border-primary/40 hover:shadow-sm"
               >
-                {/* Ảnh bìa trang 1 */}
-                <div className="relative aspect-[3/4] w-full overflow-hidden border-b border-border/60 bg-muted/30">
-                  <PdfThumbImage doc={d} />
+                {/* Biểu tượng SVG nhẹ cho file PDF */}
+                <div className="relative h-32 w-full overflow-hidden border-b border-border/60">
+                  <PdfCardVisual doc={d} />
 
                   {/* Nút Yêu thích góc trên phải */}
                   <button
@@ -642,3 +629,4 @@ export function PdfDocumentGrid({
     </div>
   );
 }
+
