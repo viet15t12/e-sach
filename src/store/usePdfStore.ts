@@ -18,6 +18,15 @@ export interface PdfOpenTab {
   title: string;
 }
 
+export interface PdfTabSnapshot {
+  page: number;
+  scrollTop: number;
+  scrollRatio: number;
+  zoom: number;
+  viewMode: "continuous" | "single" | "double";
+  rotation: number;
+}
+
 function loadPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
     const v = localStorage.getItem(key) as T | null;
@@ -40,6 +49,7 @@ interface PdfStoreState {
   folders: PdfFolder[];
   documents: PdfDocument[];
   openTabs: PdfOpenTab[];
+  tabSnapshots: Record<string, PdfTabSnapshot>;
   activeTabId: string | null; // null = Thư viện PDF, string = docId đang xem
   activeView: PdfNavView;
   activeFolderId: string | null;
@@ -55,6 +65,7 @@ interface PdfStoreState {
 
   refresh: () => Promise<void>;
   openDocument: (id: string) => void;
+  saveTabSnapshot: (docId: string, snapshot: PdfTabSnapshot) => void;
   switchTab: (tabId: string | null) => Promise<void>;
   closeTab: (docId: string) => Promise<void>;
   setSpecialView: (view: Exclude<PdfNavView, "folder">) => void;
@@ -89,6 +100,7 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
   folders: [],
   documents: [],
   openTabs: [],
+  tabSnapshots: {},
   activeTabId: null,
   activeView: "all",
   activeFolderId: null,
@@ -127,6 +139,12 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
       openTabs: [...openTabs, { docId: id, title }],
       activeTabId: id,
     });
+  },
+
+  saveTabSnapshot(docId, snapshot) {
+    set((s) => ({
+      tabSnapshots: { ...s.tabSnapshots, [docId]: snapshot },
+    }));
   },
 
   async switchTab(tabId) {

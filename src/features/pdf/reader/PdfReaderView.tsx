@@ -14,6 +14,7 @@ import {
   type PdfSearchMatch,
 } from "@/features/pdf/engine/pdfEngine";
 import { pdfApi, pdfDocUrl, type PdfDocument, type PdfViewMode } from "@/lib/pdfApi";
+import { usePdfStore } from "@/store/usePdfStore";
 import { PdfPageCanvas } from "./PdfPageCanvas";
 import { PdfSidebar } from "./PdfSidebar";
 import { PdfToolbar } from "./PdfToolbar";
@@ -69,39 +70,51 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const initialRestoredRef = useRef(false);
-  const initialProgressRef = useRef<{ page: number; scrollRatio: number }>({
+  const initialProgressRef = useRef<{
+    page: number;
+    scrollTop: number | null;
+    scrollRatio: number;
+  }>({
     page: 1,
+    scrollTop: null,
     scrollRatio: 0,
   });
 
-  // Tham chiếu mới nhất để lưu tiến độ chính xác khi unmount
+  // Tham chiếu mới nhất (cập nhật liên tục khi cuộn) để không bao giờ đọc DOM lúc đã unmount
   const latestProgressRef = useRef({
     page: 1,
+    scrollTop: 0,
+    scrollRatio: 0,
     zoom: 1.0,
     viewMode: "continuous" as PdfViewMode,
+    rotation: 0,
   });
-  latestProgressRef.current = { page: currentPage, zoom, viewMode };
-
-  const computeScrollRatio = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el) return 0;
-    const maxScroll = el.scrollHeight - el.clientHeight;
-    if (maxScroll <= 0) return 0;
-    return Math.min(1, Math.max(0, el.scrollTop / maxScroll));
-  }, []);
+  latestProgressRef.current.page = currentPage;
+  latestProgressRef.current.zoom = zoom;
+  latestProgressRef.current.viewMode = viewMode;
+  latestProgressRef.current.rotation = rotation;
 
   const persistProgressNow = useCallback(() => {
     const p = latestProgressRef.current;
+    // Lưu ngay bản chụp đồng bộ vào store để chuyển tab qua lại giữ chính xác từng pixel
+    usePdfStore.getState().saveTabSnapshot(docId, {
+      page: p.page,
+      scrollTop: p.scrollTop,
+      scrollRatio: p.scrollRatio,
+      zoom: p.zoom,
+      viewMode: p.viewMode,
+      rotation: p.rotation,
+    });
     void pdfApi
       .saveProgress({
         docId,
         page: p.page,
-        scrollRatio: computeScrollRatio(),
+        scrollRatio: p.scrollRatio,
         zoom: p.zoom,
         viewMode: p.viewMode,
       })
       .catch(() => {});
-  }, [docId, computeScrollRatio]);
+  }, [docId]);
 
   // Mở tài liệu PDF (metadata + tiến độ + PdfEngineAdapter)
   const openWithPassword = useCallback(
@@ -111,20 +124,33 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
       try {
         const detail = await pdfApi.getDocument(docId);
         setDocMeta(detail.doc);
-        const savedPage = Math.max(1, detail.progress.page || 1);
-        const savedZoom = Math.min(4, Math.max(0.25, detail.progress.zoom || 1.0));
+        const snap = usePdfStore.getState().tabSnapshots[docId];
+        const savedPage = Math.max(1, snap?.page ?? detail.progress.page ?? 1);
+        const savedZoom = Math.min(4, Math.max(0.25, snap?.zoom ?? detail.progress.zoom ?? 1.0));
+        const rawMode = snap?.viewMode ?? detail.progress.viewMode;
         const savedMode: PdfViewMode =
-          detail.progress.viewMode === "single" || detail.progress.viewMode === "double"
-            ? detail.progress.viewMode
-            : "continuous";
+          rawMode === "single" || rawMode === "double" ? rawMode : "continuous";
+        const savedRotation = snap?.rotation ?? 0;
+        const savedScrollTop = snap ? snap.scrollTop : null;
+        const savedScrollRatio = snap?.scrollRatio ?? detail.progress.scrollRatio ?? 0;
 
         initialProgressRef.current = {
           page: savedPage,
-          scrollRatio: detail.progress.scrollRatio || 0,
+          scrollTop: savedScrollTop,
+          scrollRatio: savedScrollRatio,
+        };
+        latestProgressRef.current = {
+          page: savedPage,
+          scrollTop: savedScrollTop ?? 0,
+          scrollRatio: savedScrollRatio,
+          zoom: savedZoom,
+          viewMode: savedMode,
+          rotation: savedRotation,
         };
         setCurrentPage(savedPage);
         setZoom(savedZoom);
         setViewMode(savedMode);
+        setRotation(savedRotation);
         setHistory([savedPage]);
         setHistoryIdx(0);
 
@@ -162,21 +188,70 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
     };
   }, [engine, persistProgressNow]);
 
-  // Khôi phục vị trí trang đã lưu ngay sau khi khung trang mount
+  // Khôi phục chính xác vị trí neo (scrollTop / scrollRatio / trang) ngay sau khi khung trang mount
   useEffect(() => {
     if (!engine || initialRestoredRef.current) return;
-    initialRestoredRef.current = true;
-    const targetPage = Math.min(engine.numPages, Math.max(1, initialProgressRef.current.page));
+    const { page, scrollTop, scrollRatio } = initialProgressRef.current;
+    const targetPage = Math.min(engine.numPages, Math.max(1, page));
     setCurrentPage(targetPage);
-    if (viewMode !== "single" && targetPage > 1) {
-      requestAnimationFrame(() => {
-        const el = viewportRef.current?.querySelector<HTMLElement>(
-          `[data-pdf-page="${targetPage}"]`,
-        );
-        el?.scrollIntoView({ block: "start" });
-      });
+
+    if (viewMode === "single") {
+      initialRestoredRef.current = true;
+      return;
     }
+
+    // Chờ 2 animation frame để toàn bộ skeleton trang dựng xong chiều cao chính xác
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const el = viewportRef.current;
+        if (el) {
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+          if (scrollTop !== null && scrollTop > 0) {
+            el.scrollTop = Math.min(maxScroll, scrollTop);
+          } else if (scrollRatio > 0 && maxScroll > 0) {
+            el.scrollTop = Math.round(scrollRatio * maxScroll);
+          } else if (targetPage > 1) {
+            const pageEl = el.querySelector<HTMLElement>(`[data-pdf-page="${targetPage}"]`);
+            pageEl?.scrollIntoView({ block: "start" });
+          }
+          latestProgressRef.current.scrollTop = el.scrollTop;
+          latestProgressRef.current.scrollRatio = maxScroll > 0 ? el.scrollTop / maxScroll : 0;
+        }
+        initialRestoredRef.current = true;
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [engine, viewMode]);
+
+  // Theo dõi vị trí cuộn liên tục để luôn giữ chính xác vị trí neo kể cả khi chuyển tab đột ngột
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !engine) return;
+    let saveTimer: number | null = null;
+    const onScroll = () => {
+      if (!initialRestoredRef.current) return;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 0;
+      latestProgressRef.current.scrollTop = el.scrollTop;
+      latestProgressRef.current.scrollRatio = ratio;
+
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => {
+        persistProgressNow();
+      }, 400);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+    };
+  }, [engine, persistProgressNow]);
 
   // Tự động lưu tiến độ (debounce 500ms)
   useEffect(() => {
@@ -281,6 +356,7 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
 
     const io = new IntersectionObserver(
       (entries) => {
+        if (!initialRestoredRef.current) return;
         let bestPage: number | null = null;
         let bestRatio = 0;
         for (const entry of entries) {
