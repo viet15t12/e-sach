@@ -1109,6 +1109,11 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                     setPendingImageDataUrl(null);
                     setActiveTool("select");
                   }}
+                  isPageBookmarked={bookmarks.some((b) => b.page === currentPage)}
+                  onToggleBookmark={() => void handleToggleBookmark()}
+                  onFitWidth={handleFitWidth}
+                  onFitPage={handleFitPage}
+                  onRotate={() => setRotation((r) => (r + 90) % 360)}
                 />
               </div>
             ) : viewMode === "double" ? (
@@ -1140,6 +1145,11 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                           setPendingImageDataUrl(null);
                           setActiveTool("select");
                         }}
+                        isPageBookmarked={bookmarks.some((b) => b.page === leftPage)}
+                        onToggleBookmark={() => void handleToggleBookmark()}
+                        onFitWidth={handleFitWidth}
+                        onFitPage={handleFitPage}
+                        onRotate={() => setRotation((r) => (r + 90) % 360)}
                       />
                       {rightPage !== null && (
                         <PdfPageCanvas
@@ -1164,6 +1174,11 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                             setPendingImageDataUrl(null);
                             setActiveTool("select");
                           }}
+                          isPageBookmarked={bookmarks.some((b) => b.page === rightPage)}
+                          onToggleBookmark={() => void handleToggleBookmark()}
+                          onFitWidth={handleFitWidth}
+                          onFitPage={handleFitPage}
+                          onRotate={() => setRotation((r) => (r + 90) % 360)}
                         />
                       )}
                     </div>
@@ -1196,6 +1211,11 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                       setPendingImageDataUrl(null);
                       setActiveTool("select");
                     }}
+                    isPageBookmarked={bookmarks.some((b) => b.page === p)}
+                    onToggleBookmark={() => void handleToggleBookmark()}
+                    onFitWidth={handleFitWidth}
+                    onFitPage={handleFitPage}
+                    onRotate={() => setRotation((r) => (r + 90) % 360)}
                   />
                 ))}
               </div>

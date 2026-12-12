@@ -1,13 +1,15 @@
 // Cây thư mục ảo kiểu trình quản lý file: mục đặc biệt, lồng nhiều cấp,
 // tạo/đổi tên/xoá inline và kéo thả sắp xếp file & thư mục con.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  FolderOpen,
   FolderPlus,
+  FolderUp,
   HardDrive,
   Inbox,
   Pencil,
@@ -77,6 +79,23 @@ export function VirtualFolderTree({
   const [renameValue, setRenameValue] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [folderMenu, setFolderMenu] = useState<{ folder: PdfFolder; x: number; y: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!folderMenu) return;
+    const close = () => setFolderMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [folderMenu]);
 
   const tree = useMemo(() => buildFolderTree(folders), [folders]);
 
@@ -193,6 +212,15 @@ export function VirtualFolderTree({
         <li key={node.id}>
           <div
             draggable
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setFolderMenu({
+                folder: node,
+                x: Math.min(e.clientX, window.innerWidth - 210),
+                y: Math.min(e.clientY, window.innerHeight - 220),
+              });
+            }}
             onDragStart={(e) => {
               e.dataTransfer.setData(DRAG_FOLDER_MIME, node.id);
               e.dataTransfer.effectAllowed = "move";
@@ -498,6 +526,77 @@ export function VirtualFolderTree({
           <ul className="flex flex-col gap-0.5">{renderTreeNodes(tree)}</ul>
         )}
       </nav>
+
+      {/* Menu chuột phải cho thư mục ảo */}
+      {folderMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: folderMenu.x, top: folderMenu.y }}
+          className="fixed z-50 w-48 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onSelectFolder(folderMenu.folder.id);
+              setFolderMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+            <span>Mở thư mục</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreatingParentId(folderMenu.folder.id);
+              setNewFolderName("");
+              setFolderMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Tạo thư mục con</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRenamingId(folderMenu.folder.id);
+              setRenameValue(folderMenu.folder.name);
+              setFolderMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Đổi tên thư mục</span>
+          </button>
+          {folderMenu.folder.parentId && (
+            <button
+              type="button"
+              onClick={() => {
+                void onMoveFolder(folderMenu.folder.id, null);
+                setFolderMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+            >
+              <FolderUp className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Đưa ra cấp gốc</span>
+            </button>
+          )}
+          <div className="my-1 border-t border-border/70" />
+          <button
+            type="button"
+            onClick={() => {
+              void onDeleteFolder(folderMenu.folder.id);
+              setFolderMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-destructive hover:bg-destructive/15"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Xoá thư mục</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }
+

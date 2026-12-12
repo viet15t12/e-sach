@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Copy,
   Highlighter,
   Keyboard,
   List,
@@ -276,6 +277,11 @@ export function ReaderView({ bookId }: ReaderViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedStyle, setSelectedStyle] = useState<HighlightStyle>("highlight");
   const [popover, setPopover] = useState<ActiveSelectionPopover | null>(null);
+  const [readerCtxMenu, setReaderCtxMenu] = useState<{
+    x: number;
+    y: number;
+    selectedText: string;
+  } | null>(null);
   const [fontSizeToast, setFontSizeToast] = useState<number | null>(null);
   const fontSizeToastTimerRef = useRef<number | null>(null);
   const lastWheelTurnRef = useRef<number>(0);
@@ -366,6 +372,21 @@ export function ReaderView({ bookId }: ReaderViewProps) {
     },
     [bookId, updateBookProgressLocal],
   );
+
+  // Đóng menu chuột phải trong trình đọc EPUB khi bấm ra ngoài hoặc nhấn Esc
+  useEffect(() => {
+    if (!readerCtxMenu) return;
+    const close = () => setReaderCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [readerCtxMenu]);
 
   // Full-text search runner
   const runSearch = useCallback(async () => {
@@ -737,6 +758,22 @@ export function ReaderView({ bookId }: ReaderViewProps) {
       });
       doc.addEventListener("mousedown", () => {
         setPopover(null);
+        setReaderCtxMenu(null);
+      });
+
+      // Menu chuột phải riêng trong khung đọc EPUB (ẩn menu Reload/Inspect của WebKit)
+      doc.addEventListener("contextmenu", (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+        const screenX = (frameRect?.left ?? 0) + ev.clientX;
+        const screenY = (frameRect?.top ?? 0) + ev.clientY;
+        const selectedText = doc.getSelection()?.toString().trim() ?? "";
+        setReaderCtxMenu({
+          x: Math.min(screenX, window.innerWidth - 220),
+          y: Math.min(screenY, window.innerHeight - 280),
+          selectedText,
+        });
       });
 
       // Open Image Lightbox on clicking images/SVGs >= 48px (zero reflow, outside EPUB DOM)
@@ -1587,6 +1624,110 @@ export function ReaderView({ bookId }: ReaderViewProps) {
             <ChevronRight className="h-4 w-4" />
           </button>
         </footer>
+      )}
+
+      {/* Menu chuột phải cho trình đọc EPUB */}
+      {readerCtxMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: readerCtxMenu.x, top: readerCtxMenu.y }}
+          className="fixed z-50 w-52 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
+        >
+          {readerCtxMenu.selectedText && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(readerCtxMenu.selectedText).catch(() => {});
+                  setReaderCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+              >
+                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Sao chép chữ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void quickHighlightRef.current();
+                  setReaderCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+              >
+                <Highlighter className="h-3.5 w-3.5 text-amber-500" />
+                <span>Highlight nhanh</span>
+              </button>
+              <div className="my-1 border-t border-border/70" />
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              void viewRef.current?.goLeft();
+              setReaderCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <ChevronLeft className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Trang trước</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void viewRef.current?.goRight();
+              setReaderCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Trang sau</span>
+          </button>
+          <div className="my-1 border-t border-border/70" />
+          <button
+            type="button"
+            onClick={() => {
+              void quickBookmarkRef.current();
+              setReaderCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Bookmark className="h-3.5 w-3.5 text-amber-500" />
+            <span>Đánh dấu trang (Bookmark)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowToc((v) => !v);
+              setReaderCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <List className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Mục lục</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowSearch(true);
+              setReaderCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Search className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Tìm kiếm (Ctrl+F)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAppearance((v) => !v);
+              setReaderCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Type className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Cài đặt hiển thị</span>
+          </button>
+        </div>
       )}
     </div>
   );

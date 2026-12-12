@@ -2,11 +2,12 @@
 // hoặc Danh sách (tên, tác giả, số trang, dung lượng, ngày mở, tiến độ), kèm breadcrumb,
 // kéo thả, đổi tên, yêu thích, xoá, định vị lại file bị mất (link mode) và kiểm tra Range.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   AlertTriangle,
+  BookOpen,
   Check,
   ChevronRight,
   Clock,
@@ -88,6 +89,31 @@ export function PdfDocumentGrid({
   const [renameValue, setRenameValue] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [docMenu, setDocMenu] = useState<{ doc: PdfDocument; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!docMenu) return;
+    const close = () => setDocMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [docMenu]);
+
+  function openDocContextMenu(e: React.MouseEvent, doc: PdfDocument) {
+    e.preventDefault();
+    e.stopPropagation();
+    setDocMenu({
+      doc,
+      x: Math.min(e.clientX, window.innerWidth - 220),
+      y: Math.min(e.clientY, window.innerHeight - 260),
+    });
+  }
 
   async function submitRename(e: React.FormEvent, id: string) {
     e.preventDefault();
@@ -252,6 +278,7 @@ export function PdfDocumentGrid({
               <div
                 key={d.id}
                 draggable
+                onContextMenu={(e) => openDocContextMenu(e, d)}
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DRAG_DOC_MIME, d.id);
                   e.dataTransfer.effectAllowed = "move";
@@ -508,6 +535,7 @@ export function PdfDocumentGrid({
                 <tr
                   key={d.id}
                   draggable
+                  onContextMenu={(e) => openDocContextMenu(e, d)}
                   onDragStart={(e) => {
                     e.dataTransfer.setData(DRAG_DOC_MIME, d.id);
                     e.dataTransfer.effectAllowed = "move";
@@ -649,6 +677,104 @@ export function PdfDocumentGrid({
             })}
           </tbody>
         </table>
+      )}
+
+      {/* Menu chuột phải cho tài liệu PDF */}
+      {docMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: docMenu.x, top: docMenu.y }}
+          className="fixed z-50 w-52 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
+        >
+          <button
+            type="button"
+            disabled={!docMenu.doc.fileExists}
+            onClick={() => {
+              onOpenDocument(docMenu.doc.id);
+              setDocMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent disabled:opacity-40"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Mở đọc PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRenamingId(docMenu.doc.id);
+              setRenameValue(docMenu.doc.title);
+              setDocMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Đổi tên hiển thị</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void onToggleFavorite(docMenu.doc.id);
+              setDocMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Star
+              className={`h-3.5 w-3.5 ${
+                docMenu.doc.isFavorite ? "fill-amber-500 text-amber-500" : "text-muted-foreground"
+              }`}
+            />
+            <span>{docMenu.doc.isFavorite ? "Bỏ yêu thích" : "Đánh dấu yêu thích"}</span>
+          </button>
+          {docMenu.doc.folderId && (
+            <button
+              type="button"
+              onClick={() => {
+                void onMoveDocument(docMenu.doc.id, null);
+                setDocMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+            >
+              <Inbox className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Chuyển về Chưa phân loại</span>
+            </button>
+          )}
+          {!docMenu.doc.fileExists && (
+            <button
+              type="button"
+              onClick={() => {
+                void handleRelink(docMenu.doc.id);
+                setDocMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-amber-600 hover:bg-amber-500/15 dark:text-amber-400"
+            >
+              <FolderSearch className="h-3.5 w-3.5" />
+              <span>Định vị lại file gốc…</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              void onRunProbe(docMenu.doc.id);
+              setDocMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Activity className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Kiểm tra Range 206</span>
+          </button>
+          <div className="my-1 border-t border-border/70" />
+          <button
+            type="button"
+            onClick={() => {
+              void onDeleteDocument(docMenu.doc.id);
+              setDocMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-destructive hover:bg-destructive/15"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Xoá tài liệu</span>
+          </button>
+        </div>
       )}
     </div>
   );

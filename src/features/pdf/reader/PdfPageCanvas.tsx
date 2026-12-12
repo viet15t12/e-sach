@@ -30,6 +30,11 @@ interface PdfPageCanvasProps {
   onUpdateAnnotation?: (input: UpdatePdfAnnotationInput) => Promise<void>;
   onDeleteAnnotation?: (id: string) => Promise<void>;
   onConsumePendingImage?: () => void;
+  isPageBookmarked?: boolean;
+  onToggleBookmark?: () => void;
+  onFitWidth?: () => void;
+  onFitPage?: () => void;
+  onRotate?: () => void;
 }
 
 /** Bôi sáng các đoạn khớp từ khoá tìm kiếm bên trong TextLayer mà không phá vỡ toạ độ span. */
@@ -101,6 +106,11 @@ export function PdfPageCanvas({
   onUpdateAnnotation,
   onDeleteAnnotation,
   onConsumePendingImage,
+  isPageBookmarked = false,
+  onToggleBookmark,
+  onFitWidth,
+  onFitPage,
+  onRotate,
 }: PdfPageCanvasProps) {
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -282,6 +292,11 @@ export function PdfPageCanvas({
           onUpdateAnnotation={onUpdateAnnotation}
           onDeleteAnnotation={onDeleteAnnotation}
           onConsumePendingImage={onConsumePendingImage}
+          isPageBookmarked={isPageBookmarked}
+          onToggleBookmark={onToggleBookmark}
+          onFitWidth={onFitWidth}
+          onFitPage={onFitPage}
+          onRotate={onRotate}
         />
       )}
     </div>

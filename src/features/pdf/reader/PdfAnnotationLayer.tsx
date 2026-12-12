@@ -4,10 +4,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  Bookmark,
+  Copy,
   Highlighter,
+  Maximize2,
   MessageSquare,
+  MessageSquarePlus,
+  MoveHorizontal,
+  Pencil,
+  RotateCw,
   Strikethrough,
   Trash2,
+  Type,
   Underline,
   X,
 } from "lucide-react";
@@ -50,6 +58,18 @@ function distPointToSeg(px: number, py: number, x1: number, y1: number, x2: numb
 }
 
 function hitsEraser(ann: PdfAnnotation, pt: NormPoint, radius = 0.022): boolean {
+  if (ann.type === "highlight" || ann.type === "underline" || ann.type === "strikeout") {
+    const p = safeParsePayload<HighlightPayload>(ann.payloadJson);
+    if (!p?.rects?.length) return false;
+    const pad = 0.008;
+    return p.rects.some(
+      (r) =>
+        pt.x >= r.x - pad &&
+        pt.x <= r.x + r.w + pad &&
+        pt.y >= r.y - pad &&
+        pt.y <= r.y + r.h + pad,
+    );
+  }
   if (ann.type === "ink") {
     const p = safeParsePayload<InkPayload>(ann.payloadJson);
     if (!p?.points?.length) return false;
@@ -96,6 +116,11 @@ interface PdfAnnotationLayerProps {
   onUpdateAnnotation: (input: UpdatePdfAnnotationInput) => Promise<void>;
   onDeleteAnnotation: (id: string) => Promise<void>;
   onConsumePendingImage?: () => void;
+  isPageBookmarked?: boolean;
+  onToggleBookmark?: () => void;
+  onFitWidth?: () => void;
+  onFitPage?: () => void;
+  onRotate?: () => void;
 }
 
 interface PendingSelection {
@@ -118,11 +143,23 @@ export function PdfAnnotationLayer({
   onUpdateAnnotation,
   onDeleteAnnotation,
   onConsumePendingImage,
+  isPageBookmarked = false,
+  onToggleBookmark,
+  onFitWidth,
+  onFitPage,
+  onRotate,
 }: PdfAnnotationLayerProps) {
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [selectionPopup, setSelectionPopup] = useState<PendingSelection | null>(null);
   const [selStyle, setSelStyle] = useState<"highlight" | "underline" | "strikeout">("highlight");
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    normPt: NormPoint;
+    targetAnn: PdfAnnotation | null;
+    selectedText: string;
+  } | null>(null);
 
   // Trạng thái vẽ tay / tẩy / kéo hình khối trực tiếp
   const [liveInk, setLiveInk] = useState<NormPoint[] | null>(null);
@@ -155,6 +192,73 @@ export function PdfAnnotationLayer({
       setNoteDraft(selectedAnn.bodyMd);
     }
   }, [selectedAnn?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Đóng menu chuột phải khi bấm ra ngoài hoặc nhấn Esc
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
+
+  // Bắt sự kiện chuột phải trên toàn bộ trang PDF (mở menu ngữ cảnh riêng thay cho menu WebKit)
+  useEffect(() => {
+    const pageEl = pageContainerRef.current;
+    if (!pageEl) return;
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const normPt: NormPoint = {
+        x: clamp01((e.clientX - rect.left) / rect.width),
+        y: clamp01((e.clientY - rect.top) / rect.height),
+      };
+
+      // Tìm xem chuột phải có trúng vào chú thích nào (Highlight/Gạch chân/Gạch ngang/Vẽ tay/Hình khối/Ghi chú) không
+      const hitAnn =
+        annotations.find((a) => {
+          if (hitsEraser(a, normPt, 0.018)) return true;
+          if (a.type === "note") {
+            const p = safeParsePayload<NotePayload>(a.payloadJson);
+            return p ? Math.hypot(normPt.x - p.x, normPt.y - p.y) <= 0.03 : false;
+          }
+          if (a.type === "textbox") {
+            const p = safeParsePayload<TextBoxPayload>(a.payloadJson);
+            return p
+              ? normPt.x >= p.x && normPt.x <= p.x + p.w && normPt.y >= p.y && normPt.y <= p.y + p.h
+              : false;
+          }
+          if (a.type === "image") {
+            const p = safeParsePayload<ImagePayload>(a.payloadJson);
+            return p
+              ? normPt.x >= p.x && normPt.x <= p.x + p.w && normPt.y >= p.y && normPt.y <= p.y + p.h
+              : false;
+          }
+          return false;
+        }) ?? null;
+
+      const selectedText = window.getSelection()?.toString().trim() ?? "";
+      setCtxMenu({
+        x: Math.min(e.clientX, window.innerWidth - 220),
+        y: Math.min(e.clientY, window.innerHeight - 280),
+        normPt,
+        targetAnn: hitAnn,
+        selectedText,
+      });
+    };
+
+    pageEl.addEventListener("contextmenu", onContextMenu);
+    return () => pageEl.removeEventListener("contextmenu", onContextMenu);
+  }, [pageContainerRef, annotations]);
 
   // Bắt sự kiện bôi đen chữ trên TextLayer ở chế độ `select`
   useEffect(() => {
@@ -860,6 +964,221 @@ export function PdfAnnotationLayer({
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Menu chuột phải trên trang PDF */}
+      {ctxMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          className="pointer-events-auto fixed z-50 w-52 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-xl"
+        >
+          {ctxMenu.targetAnn && (
+            <>
+              {ctxMenu.targetAnn.type !== "image" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAnnId(ctxMenu.targetAnn!.id);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Sửa ghi chú / Đổi màu</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void onDeleteAnnotation(ctxMenu.targetAnn!.id);
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-destructive hover:bg-destructive/15"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {ctxMenu.targetAnn.type === "highlight"
+                    ? "Xoá Highlight"
+                    : ctxMenu.targetAnn.type === "underline"
+                      ? "Xoá Gạch chân"
+                      : ctxMenu.targetAnn.type === "strikeout"
+                        ? "Xoá Gạch ngang"
+                        : "Xoá chú thích này"}
+                </span>
+              </button>
+              <div className="my-1 border-t border-border/70" />
+            </>
+          )}
+
+          {ctxMenu.selectedText && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(ctxMenu.selectedText).catch(() => {});
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+              >
+                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Sao chép chữ</span>
+              </button>
+              {selectionPopup && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void createFromSelection(activeColor, "highlight");
+                      setCtxMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                  >
+                    <Highlighter className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Highlight đoạn chọn</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void createFromSelection(activeColor, "underline");
+                      setCtxMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                  >
+                    <Underline className="h-3.5 w-3.5 text-sky-500" />
+                    <span>Gạch chân đoạn chọn</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void createFromSelection(activeColor, "strikeout");
+                      setCtxMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                  >
+                    <Strikethrough className="h-3.5 w-3.5 text-rose-500" />
+                    <span>Gạch ngang đoạn chọn</span>
+                  </button>
+                </>
+              )}
+              <div className="my-1 border-t border-border/70" />
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const payload: NotePayload = { x: ctxMenu.normPt.x, y: ctxMenu.normPt.y };
+              void onCreateAnnotation({
+                docId,
+                page: pageNumber,
+                type: "note",
+                color: activeColor,
+                opacity: 1,
+                payloadJson: JSON.stringify(payload),
+                bodyMd: "",
+              }).then((created) => {
+                if (created) setSelectedAnnId(created.id);
+              });
+              setCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Thêm ghi chú tại đây</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const payload: TextBoxPayload = {
+                x: Math.min(0.75, ctxMenu.normPt.x),
+                y: Math.min(0.9, ctxMenu.normPt.y),
+                w: 0.28,
+                h: 0.08,
+                fontSize: 13,
+                bg: "white",
+              };
+              void onCreateAnnotation({
+                docId,
+                page: pageNumber,
+                type: "textbox",
+                color: "#111827",
+                opacity: 1,
+                payloadJson: JSON.stringify(payload),
+                bodyMd: "Nhập văn bản…",
+              }).then((created) => {
+                if (created) setSelectedAnnId(created.id);
+              });
+              setCtxMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+          >
+            <Type className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Chèn Text Box tại đây</span>
+          </button>
+
+          {onToggleBookmark && (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleBookmark();
+                setCtxMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+            >
+              <Bookmark
+                className={`h-3.5 w-3.5 ${isPageBookmarked ? "fill-amber-500 text-amber-500" : "text-muted-foreground"}`}
+              />
+              <span>{isPageBookmarked ? "Bỏ bookmark trang này" : "Bookmark trang này"}</span>
+            </button>
+          )}
+
+          {(onFitWidth || onFitPage || onRotate) && (
+            <>
+              <div className="my-1 border-t border-border/70" />
+              {onFitWidth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFitWidth();
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                >
+                  <MoveHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Vừa chiều ngang</span>
+                </button>
+              )}
+              {onFitPage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFitPage();
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                >
+                  <Maximize2 className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Vừa khung trang</span>
+                </button>
+              )}
+              {onRotate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRotate();
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent"
+                >
+                  <RotateCw className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Xoay góc nhìn 90°</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
 
