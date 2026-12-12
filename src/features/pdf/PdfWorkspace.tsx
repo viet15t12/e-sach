@@ -10,6 +10,7 @@ import { usePdfStore } from "@/store/usePdfStore";
 import { PdfDocumentGrid } from "./library/PdfDocumentGrid";
 import { PdfImportBar } from "./library/PdfImportBar";
 import { VirtualFolderTree } from "./library/VirtualFolderTree";
+import { PdfTabBar } from "./reader/PdfTabBar";
 
 export default function PdfWorkspace() {
   const s = usePdfStore();
@@ -148,7 +149,21 @@ export default function PdfWorkspace() {
       : "Chưa phân loại";
 
   return (
-    <div className="relative flex h-full gap-4">
+    <div className="relative flex h-full flex-col gap-3">
+      {/* Hiện thanh tab ngay trong Thư viện khi đang có file PDF mở song song */}
+      {s.openTabs.length > 0 && (
+        <div className="-mx-6 -mt-6">
+          <PdfTabBar
+            tabs={s.openTabs}
+            activeTabId={s.activeTabId}
+            onSelectLibrary={() => void s.switchTab(null)}
+            onSelectTab={(id) => void s.switchTab(id)}
+            onCloseTab={(id) => void s.closeTab(id)}
+          />
+        </div>
+      )}
+
+      <div className="relative flex min-h-0 flex-1 gap-4">
       {/* Lớp phủ khi kéo thả file/thư mục PDF từ hệ điều hành */}
       {osDragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary bg-background/85 backdrop-blur-xs">
@@ -277,6 +292,7 @@ export default function PdfWorkspace() {
           onRelinkDocument={(id, newPath) => s.relinkDocument(id, newPath)}
           onRunProbe={(id) => s.runProbe(id)}
         />
+      </div>
       </div>
     </div>
   );

@@ -451,7 +451,7 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
         : "bg-muted/60";
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
       <PdfToolbar
         title={docMeta?.title ?? "Đang mở PDF…"}
         currentPage={currentPage}
@@ -694,3 +694,4 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
     </div>
   );
 }
+

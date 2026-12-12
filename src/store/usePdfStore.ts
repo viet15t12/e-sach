@@ -13,6 +13,11 @@ export type PdfNavView = "all" | "recent" | "favorites" | "uncategorized" | "fol
 export type PdfSortKey = "recent" | "title" | "added" | "size";
 export type PdfLibraryLayout = "grid" | "list";
 
+export interface PdfOpenTab {
+  docId: string;
+  title: string;
+}
+
 function loadPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
     const v = localStorage.getItem(key) as T | null;
@@ -34,7 +39,8 @@ function savePref(key: string, value: string) {
 interface PdfStoreState {
   folders: PdfFolder[];
   documents: PdfDocument[];
-  activeDocId: string | null;
+  openTabs: PdfOpenTab[];
+  activeTabId: string | null; // null = Thư viện PDF, string = docId đang xem
   activeView: PdfNavView;
   activeFolderId: string | null;
   query: string;
@@ -49,7 +55,8 @@ interface PdfStoreState {
 
   refresh: () => Promise<void>;
   openDocument: (id: string) => void;
-  closeDocument: () => Promise<void>;
+  switchTab: (tabId: string | null) => Promise<void>;
+  closeTab: (docId: string) => Promise<void>;
   setSpecialView: (view: Exclude<PdfNavView, "folder">) => void;
   setActiveFolder: (id: string | null) => void;
   setQuery: (q: string) => void;
@@ -81,7 +88,8 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const usePdfStore = create<PdfStoreState>((set, get) => ({
   folders: [],
   documents: [],
-  activeDocId: null,
+  openTabs: [],
+  activeTabId: null,
   activeView: "all",
   activeFolderId: null,
   query: "",
@@ -108,12 +116,43 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
   },
 
   openDocument(id) {
-    set({ activeDocId: id });
+    const { openTabs, documents } = get();
+    const exists = openTabs.some((t) => t.docId === id);
+    if (exists) {
+      set({ activeTabId: id });
+      return;
+    }
+    const title = documents.find((d) => d.id === id)?.title ?? "Tài liệu PDF";
+    set({
+      openTabs: [...openTabs, { docId: id, title }],
+      activeTabId: id,
+    });
   },
 
-  async closeDocument() {
-    set({ activeDocId: null });
-    await get().refresh();
+  async switchTab(tabId) {
+    set({ activeTabId: tabId });
+    if (tabId === null) {
+      await get().refresh();
+    }
+  },
+
+  async closeTab(docId) {
+    const { openTabs, activeTabId } = get();
+    const idx = openTabs.findIndex((t) => t.docId === docId);
+    if (idx === -1) return;
+    const nextTabs = openTabs.filter((t) => t.docId !== docId);
+    let nextActive = activeTabId;
+    if (activeTabId === docId) {
+      if (nextTabs.length === 0) {
+        nextActive = null;
+      } else {
+        nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)].docId;
+      }
+    }
+    set({ openTabs: nextTabs, activeTabId: nextActive });
+    if (nextActive === null) {
+      await get().refresh();
+    }
   },
 
   setSpecialView(view) {
@@ -249,6 +288,7 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
       const updated = await pdfApi.renameDocument(id, title);
       set((s) => ({
         documents: s.documents.map((d) => (d.id === id ? updated : d)),
+        openTabs: s.openTabs.map((t) => (t.docId === id ? { ...t, title: updated.title } : t)),
         error: null,
       }));
     } catch (e) {
@@ -283,10 +323,15 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
   async deleteDocument(id) {
     try {
       await pdfApi.deleteDocument(id);
-      set((s) => ({
-        documents: s.documents.filter((d) => d.id !== id),
-        error: null,
-      }));
+      set((s) => {
+        const nextTabs = s.openTabs.filter((t) => t.docId !== id);
+        return {
+          documents: s.documents.filter((d) => d.id !== id),
+          openTabs: nextTabs,
+          activeTabId: s.activeTabId === id ? (nextTabs[0]?.docId ?? null) : s.activeTabId,
+          error: null,
+        };
+      });
     } catch (e) {
       set({ error: msg(e) });
     }
