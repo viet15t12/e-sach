@@ -28,6 +28,7 @@ pub fn run() {
             let pdf_state = pdf::PdfState::init(&db_path, &app_data_dir)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             pdf::vault::cleanup_tmp(&pdf_state.vault_dir);
+            pdf::vault::cleanup_tmp(&pdf_state.thumbs_dir);
             app.manage(pdf_state);
             Ok(())
         })
@@ -68,8 +69,17 @@ pub fn run() {
             commands::pdf::pdf_list_documents,
             commands::pdf::pdf_get_document,
             commands::pdf::pdf_save_progress,
+            commands::pdf::pdf_rename_document,
+            commands::pdf::pdf_move_document,
+            commands::pdf::pdf_toggle_favorite,
+            commands::pdf::pdf_delete_document,
+            commands::pdf::pdf_relink_document,
+            commands::pdf::pdf_save_thumbnail,
             commands::pdf::pdf_list_folders,
             commands::pdf::pdf_create_folder,
+            commands::pdf::pdf_rename_folder,
+            commands::pdf::pdf_move_folder,
+            commands::pdf::pdf_delete_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running E-Sách Tauri application");
