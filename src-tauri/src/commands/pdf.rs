@@ -3,7 +3,7 @@
 //!
 //! Chỉ truyền metadata/CRUD qua `invoke`; nội dung PDF & thumbnail đi qua `esach-pdf://`.
 
-use crate::pdf::{metadata, now_ms, vault, PdfState};
+use crate::pdf::{metadata, now_ms, page_ops, vault, PdfState};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -1006,6 +1006,629 @@ fn delete_bookmark_inner(db: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ============================================================================
+// P4: Thao tác trang (lopdf), Xuất file nguyên tử & Sao lưu độc lập phân hệ PDF
+// ============================================================================
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfEditOutput {
+    pub output_path: String,
+    pub page_count: u32,
+    pub imported_doc: Option<PdfDocument>,
+}
+
+/// Xoay / xoá / sắp xếp / chèn trang trắng bằng `lopdf`.
+/// - `overwrite = true`: ghi đè file hiện tại (tạo backup `.bak` tạm), cập nhật `hash`/`page_count`
+///   và ánh xạ lại cột `page` trong `pdf_annotations` & `pdf_bookmarks`.
+/// - `overwrite = false`: lưu thành bản mới ở `output_path` và tuỳ chọn nhập vào thư mục ảo.
+#[tauri::command]
+pub fn pdf_apply_page_ops(
+    state: State<'_, PdfState>,
+    doc_id: String,
+    ops: Vec<page_ops::PageSpec>,
+    overwrite: bool,
+    output_path: Option<String>,
+    add_to_folder_id: Option<String>,
+) -> Result<PdfEditOutput, String> {
+    let doc = {
+        let db = lock(&state)?;
+        fetch_doc_by_id(&db, &doc_id)?
+    };
+    let src_path = PathBuf::from(&doc.file_path);
+    if !src_path.is_file() {
+        return Err("không tìm thấy file PDF gốc".into());
+    }
+
+    if overwrite {
+        let bak_path = src_path.with_extension("pdf.bak");
+        let _ = std::fs::copy(&src_path, &bak_path);
+
+        let res = match page_ops::apply_page_ops(&src_path, &src_path, &ops) {
+            Ok(r) => r,
+            Err(e) => {
+                if bak_path.is_file() {
+                    let _ = std::fs::rename(&bak_path, &src_path);
+                }
+                return Err(e);
+            }
+        };
+        let _ = std::fs::remove_file(&bak_path);
+
+        let new_meta = metadata::read_pdf_meta(&src_path).map_err(|e| format!("đọc lại PDF: {e}"))?;
+        let now = now_ms();
+        let db = lock(&state)?;
+
+        // Cập nhật lại page_count, file_size, hash (nếu không đụng hash doc khác)
+        let hash_taken: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pdf_documents WHERE hash = ?1 AND id != ?2)",
+                params![new_meta.hash, doc_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+
+        if !hash_taken {
+            db.execute(
+                "UPDATE pdf_documents SET hash = ?2, page_count = ?3, file_size = ?4, updated_at = ?5 WHERE id = ?1",
+                params![doc_id, new_meta.hash, res.page_count as i64, new_meta.file_size as i64, now],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            db.execute(
+                "UPDATE pdf_documents SET page_count = ?2, file_size = ?3, updated_at = ?4 WHERE id = ?1",
+                params![doc_id, res.page_count as i64, new_meta.file_size as i64, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        // Ánh xạ lại số trang trong pdf_annotations & pdf_bookmarks theo page_map (spec mục 9)
+        let anns = list_annotations_inner(&db, &doc_id)?;
+        for ann in anns {
+            if let Some(&new_p) = res.page_map.get(&(ann.page as u32)) {
+                if new_p as i64 != ann.page {
+                    let _ = db.execute(
+                        "UPDATE pdf_annotations SET page = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![ann.id, new_p as i64, now],
+                    );
+                }
+            } else {
+                let _ = db.execute(
+                    "UPDATE pdf_annotations SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    params![ann.id, now],
+                );
+            }
+        }
+        let bms = list_bookmarks_inner(&db, &doc_id)?;
+        for bm in bms {
+            if let Some(&new_p) = res.page_map.get(&(bm.page as u32)) {
+                if new_p as i64 != bm.page {
+                    let _ = db.execute(
+                        "UPDATE pdf_bookmarks SET page = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![bm.id, new_p as i64, now],
+                    );
+                }
+            } else {
+                let _ = db.execute(
+                    "UPDATE pdf_bookmarks SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    params![bm.id, now],
+                );
+            }
+        }
+
+        let updated_doc = fetch_doc_by_id(&db, &doc_id).ok();
+        return Ok(PdfEditOutput {
+            output_path: doc.file_path,
+            page_count: res.page_count,
+            imported_doc: updated_doc,
+        });
+    }
+
+    let out_str = output_path.ok_or_else(|| "thiếu đường dẫn lưu file mới".to_string())?;
+    let out_path = PathBuf::from(&out_str);
+    let res = page_ops::apply_page_ops(&src_path, &out_path, &ops)?;
+
+    let imported_doc = if add_to_folder_id.is_some() || true {
+        if let Some(folder_opt) = add_to_folder_id {
+            let folder_ref = if folder_opt.is_empty() {
+                None
+            } else {
+                Some(folder_opt.as_str())
+            };
+            let meta = metadata::read_pdf_meta(&out_path).map_err(|e| format!("đọc PDF mới: {e}"))?;
+            import_with_meta(&state, &out_path, meta, folder_ref, false)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(PdfEditOutput {
+        output_path: out_str,
+        page_count: res.page_count,
+        imported_doc,
+    })
+}
+
+/// Tách / trích xuất khoảng trang PDF (vd: `"1-5, 8, 12-15"`) thành file PDF mới.
+#[tauri::command]
+pub fn pdf_split_document(
+    state: State<'_, PdfState>,
+    doc_id: String,
+    range_spec: String,
+    output_path: String,
+    add_to_folder_id: Option<String>,
+) -> Result<PdfEditOutput, String> {
+    let doc = {
+        let db = lock(&state)?;
+        fetch_doc_by_id(&db, &doc_id)?
+    };
+    let src_path = PathBuf::from(&doc.file_path);
+    let out_path = PathBuf::from(&output_path);
+    let page_count = page_ops::split_pdf(&src_path, &out_path, &range_spec)?;
+
+    let imported_doc = if let Some(folder_opt) = add_to_folder_id {
+        let folder_ref = if folder_opt.is_empty() {
+            None
+        } else {
+            Some(folder_opt.as_str())
+        };
+        let meta = metadata::read_pdf_meta(&out_path).map_err(|e| format!("đọc PDF tách: {e}"))?;
+        import_with_meta(&state, &out_path, meta, folder_ref, false)?
+    } else {
+        None
+    };
+
+    Ok(PdfEditOutput {
+        output_path,
+        page_count,
+        imported_doc,
+    })
+}
+
+/// Ghi file PDF do frontend sinh (Flatten Export / Ghép đa định dạng) theo kiểu nguyên tử `.tmp` -> `rename`.
+#[tauri::command]
+pub fn pdf_write_exported_file(
+    state: State<'_, PdfState>,
+    output_path: String,
+    bytes: Vec<u8>,
+    add_to_folder_id: Option<String>,
+) -> Result<PdfEditOutput, String> {
+    if bytes.is_empty() {
+        return Err("dữ liệu PDF xuất rỗng".into());
+    }
+    let out_path = PathBuf::from(&output_path);
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("tạo thư mục đích: {e}"))?;
+    }
+    let tmp = out_path.with_extension("pdf.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("ghi file tạm: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &out_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("lưu file đích: {e}"));
+    }
+
+    let meta = metadata::read_pdf_meta(&out_path).map_err(|e| format!("đọc PDF xuất: {e}"))?;
+    let page_count = meta.page_count;
+
+    let imported_doc = if let Some(folder_opt) = add_to_folder_id {
+        let folder_ref = if folder_opt.is_empty() {
+            None
+        } else {
+            Some(folder_opt.as_str())
+        };
+        import_with_meta(&state, &out_path, meta, folder_ref, false)?
+    } else {
+        None
+    };
+
+    Ok(PdfEditOutput {
+        output_path,
+        page_count,
+        imported_doc,
+    })
+}
+
+/// Đọc byte thô của file cục bộ (hỗ trợ ghép đa định dạng: PDF, PNG, JPG, WebP, TXT, MD).
+#[tauri::command]
+pub fn pdf_read_raw_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("đọc file {path}: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupFolder {
+    id: String,
+    name: String,
+    parent_id: Option<String>,
+    sort: i64,
+    created_at: i64,
+    updated_at: i64,
+    deleted_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupDoc {
+    id: String,
+    hash: String,
+    folder_id: Option<String>,
+    title: String,
+    author: Option<String>,
+    is_favorite: i64,
+    status: String,
+    updated_at: i64,
+    deleted_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupProgress {
+    doc_hash: String,
+    page: i64,
+    scroll_ratio: f64,
+    zoom: f64,
+    view_mode: String,
+    updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupAnnotation {
+    id: String,
+    doc_hash: String,
+    page: i64,
+    #[serde(rename = "type")]
+    ann_type: String,
+    color: String,
+    opacity: f64,
+    payload_json: String,
+    quote: Option<String>,
+    body_md: String,
+    created_at: i64,
+    updated_at: i64,
+    deleted_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupBookmark {
+    id: String,
+    doc_hash: String,
+    page: i64,
+    title: String,
+    created_at: i64,
+    updated_at: i64,
+    deleted_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfBackupBundle {
+    format: String,
+    version: u32,
+    exported_at: i64,
+    folders: Vec<BackupFolder>,
+    documents: Vec<BackupDoc>,
+    progress: Vec<BackupProgress>,
+    annotations: Vec<BackupAnnotation>,
+    bookmarks: Vec<BackupBookmark>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfBackupReport {
+    pub folders: usize,
+    pub documents: usize,
+    pub progress: usize,
+    pub annotations: usize,
+    pub bookmarks: usize,
+}
+
+/// Xuất gói sao lưu JSON độc lập cho phân hệ PDF (không đính kèm file PDF gốc, nhẹ vài trăm KB).
+#[tauri::command]
+pub fn pdf_export_backup(
+    state: State<'_, PdfState>,
+    output_path: String,
+) -> Result<PdfBackupReport, String> {
+    let db = lock(&state)?;
+    export_backup_inner(&db, Path::new(&output_path))
+}
+
+fn export_backup_inner(db: &Connection, output_path: &Path) -> Result<PdfBackupReport, String> {
+    let folders: Vec<BackupFolder> = db
+        .prepare("SELECT id, name, parent_id, sort, created_at, updated_at, deleted_at FROM pdf_folders")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| {
+            Ok(BackupFolder {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                parent_id: r.get(2)?,
+                sort: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                deleted_at: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let documents: Vec<BackupDoc> = db
+        .prepare("SELECT id, hash, folder_id, title, author, is_favorite, status, updated_at, deleted_at FROM pdf_documents")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| {
+            Ok(BackupDoc {
+                id: r.get(0)?,
+                hash: r.get(1)?,
+                folder_id: r.get(2)?,
+                title: r.get(3)?,
+                author: r.get(4)?,
+                is_favorite: r.get(5)?,
+                status: r.get(6)?,
+                updated_at: r.get(7)?,
+                deleted_at: r.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let progress: Vec<BackupProgress> = db
+        .prepare(
+            "SELECT d.hash, p.page, p.scroll_ratio, p.zoom, p.view_mode, p.updated_at
+             FROM pdf_progress p JOIN pdf_documents d ON d.id = p.doc_id",
+        )
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| {
+            Ok(BackupProgress {
+                doc_hash: r.get(0)?,
+                page: r.get(1)?,
+                scroll_ratio: r.get(2)?,
+                zoom: r.get(3)?,
+                view_mode: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let annotations: Vec<BackupAnnotation> = db
+        .prepare(
+            "SELECT a.id, d.hash, a.page, a.type, a.color, a.opacity, a.payload_json, a.quote, a.body_md, a.created_at, a.updated_at, a.deleted_at
+             FROM pdf_annotations a JOIN pdf_documents d ON d.id = a.doc_id",
+        )
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| {
+            Ok(BackupAnnotation {
+                id: r.get(0)?,
+                doc_hash: r.get(1)?,
+                page: r.get(2)?,
+                ann_type: r.get(3)?,
+                color: r.get(4)?,
+                opacity: r.get(5)?,
+                payload_json: r.get(6)?,
+                quote: r.get(7)?,
+                body_md: r.get(8)?,
+                created_at: r.get(9)?,
+                updated_at: r.get(10)?,
+                deleted_at: r.get(11)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let bookmarks: Vec<BackupBookmark> = db
+        .prepare(
+            "SELECT b.id, d.hash, b.page, b.title, b.created_at, b.updated_at, b.deleted_at
+             FROM pdf_bookmarks b JOIN pdf_documents d ON d.id = b.doc_id",
+        )
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| {
+            Ok(BackupBookmark {
+                id: r.get(0)?,
+                doc_hash: r.get(1)?,
+                page: r.get(2)?,
+                title: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                deleted_at: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let report = PdfBackupReport {
+        folders: folders.len(),
+        documents: documents.len(),
+        progress: progress.len(),
+        annotations: annotations.len(),
+        bookmarks: bookmarks.len(),
+    };
+
+    let bundle = PdfBackupBundle {
+        format: "esach-pdf-backup".into(),
+        version: 1,
+        exported_at: now_ms(),
+        folders,
+        documents,
+        progress,
+        annotations,
+        bookmarks,
+    };
+
+    let json = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    std::fs::write(output_path, json).map_err(|e| format!("ghi file sao lưu: {e}"))?;
+    Ok(report)
+}
+
+/// Nhập gói sao lưu JSON phân hệ PDF theo quy tắc gộp Last-Writer-Wins (`updated_at`), khớp tài liệu theo `hash`.
+#[tauri::command]
+pub fn pdf_import_backup(
+    state: State<'_, PdfState>,
+    input_path: String,
+) -> Result<PdfBackupReport, String> {
+    let db = lock(&state)?;
+    import_backup_inner(&db, Path::new(&input_path))
+}
+
+fn import_backup_inner(db: &Connection, input_path: &Path) -> Result<PdfBackupReport, String> {
+    let raw = std::fs::read_to_string(input_path).map_err(|e| format!("đọc file sao lưu: {e}"))?;
+    let bundle: PdfBackupBundle =
+        serde_json::from_str(&raw).map_err(|e| format!("file sao lưu không hợp lệ: {e}"))?;
+    if bundle.format != "esach-pdf-backup" {
+        return Err("không phải gói sao lưu của phân hệ PDF E-Sách".into());
+    }
+
+    let mut merged_folders = 0usize;
+    // Chèn thư mục gốc trước, thư mục con sau để không vi phạm FK parent_id
+    let mut pending_folders = bundle.folders;
+    for _pass in 0..8 {
+        if pending_folders.is_empty() {
+            break;
+        }
+        let mut next_pending = Vec::new();
+        for f in pending_folders {
+            let parent_ok = match &f.parent_id {
+                None => true,
+                Some(pid) => db
+                    .query_row("SELECT EXISTS(SELECT 1 FROM pdf_folders WHERE id = ?1)", [pid], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                    .unwrap_or(false),
+            };
+            if !parent_ok {
+                next_pending.push(f);
+                continue;
+            }
+            let existing_ts: Option<i64> = db
+                .query_row("SELECT updated_at FROM pdf_folders WHERE id = ?1", [&f.id], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if existing_ts.map(|ts| f.updated_at > ts).unwrap_or(true) {
+                db.execute(
+                    "INSERT INTO pdf_folders (id, name, parent_id, sort, created_at, updated_at, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name = excluded.name, parent_id = excluded.parent_id, sort = excluded.sort,
+                       updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
+                    params![f.id, f.name, f.parent_id, f.sort, f.created_at, f.updated_at, f.deleted_at],
+                )
+                .map_err(|e| e.to_string())?;
+                merged_folders += 1;
+            }
+        }
+        pending_folders = next_pending;
+    }
+
+    // Khớp tài liệu hiện có theo SHA-256 hash
+    let mut merged_docs = 0usize;
+    for d in &bundle.documents {
+        let local: Option<(String, i64)> = db
+            .query_row(
+                "SELECT id, updated_at FROM pdf_documents WHERE hash = ?1",
+                [&d.hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((local_id, local_ts)) = local {
+            if d.updated_at > local_ts {
+                let _ = db.execute(
+                    "UPDATE pdf_documents SET folder_id = ?2, title = ?3, author = ?4, is_favorite = ?5, status = ?6, updated_at = ?7 WHERE id = ?1",
+                    params![local_id, d.folder_id, d.title, d.author, d.is_favorite, d.status, d.updated_at],
+                );
+                merged_docs += 1;
+            }
+        }
+    }
+
+    let lookup_doc_id = |hash: &str| -> Option<String> {
+        db.query_row("SELECT id FROM pdf_documents WHERE hash = ?1", [hash], |r| r.get(0))
+            .ok()
+    };
+
+    let mut merged_progress = 0usize;
+    for p in &bundle.progress {
+        if let Some(doc_id) = lookup_doc_id(&p.doc_hash) {
+            let local_ts: Option<i64> = db
+                .query_row("SELECT updated_at FROM pdf_progress WHERE doc_id = ?1", [&doc_id], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if local_ts.map(|ts| p.updated_at > ts).unwrap_or(true) {
+                db.execute(
+                    "INSERT INTO pdf_progress (doc_id, page, scroll_ratio, zoom, view_mode, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(doc_id) DO UPDATE SET
+                       page = excluded.page, scroll_ratio = excluded.scroll_ratio,
+                       zoom = excluded.zoom, view_mode = excluded.view_mode, updated_at = excluded.updated_at",
+                    params![doc_id, p.page, p.scroll_ratio, p.zoom, p.view_mode, p.updated_at],
+                )
+                .map_err(|e| e.to_string())?;
+                merged_progress += 1;
+            }
+        }
+    }
+
+    let mut merged_anns = 0usize;
+    for a in &bundle.annotations {
+        if let Some(doc_id) = lookup_doc_id(&a.doc_hash) {
+            let local_ts: Option<i64> = db
+                .query_row("SELECT updated_at FROM pdf_annotations WHERE id = ?1", [&a.id], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if local_ts.map(|ts| a.updated_at > ts).unwrap_or(true) {
+                db.execute(
+                    "INSERT INTO pdf_annotations (id, doc_id, page, type, color, opacity, payload_json, quote, body_md, created_at, updated_at, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     ON CONFLICT(id) DO UPDATE SET
+                       page = excluded.page, color = excluded.color, opacity = excluded.opacity,
+                       payload_json = excluded.payload_json, quote = excluded.quote, body_md = excluded.body_md,
+                       updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
+                    params![a.id, doc_id, a.page, a.ann_type, a.color, a.opacity, a.payload_json, a.quote, a.body_md, a.created_at, a.updated_at, a.deleted_at],
+                )
+                .map_err(|e| e.to_string())?;
+                merged_anns += 1;
+            }
+        }
+    }
+
+    let mut merged_bms = 0usize;
+    for b in &bundle.bookmarks {
+        if let Some(doc_id) = lookup_doc_id(&b.doc_hash) {
+            let local_ts: Option<i64> = db
+                .query_row("SELECT updated_at FROM pdf_bookmarks WHERE id = ?1", [&b.id], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if local_ts.map(|ts| b.updated_at > ts).unwrap_or(true) {
+                db.execute(
+                    "INSERT INTO pdf_bookmarks (id, doc_id, page, title, created_at, updated_at, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                       page = excluded.page, title = excluded.title,
+                       updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
+                    params![b.id, doc_id, b.page, b.title, b.created_at, b.updated_at, b.deleted_at],
+                )
+                .map_err(|e| e.to_string())?;
+                merged_bms += 1;
+            }
+        }
+    }
+
+    Ok(PdfBackupReport {
+        folders: merged_folders,
+        documents: merged_docs,
+        progress: merged_progress,
+        annotations: merged_anns,
+        bookmarks: merged_bms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1134,8 +1757,18 @@ mod tests {
 
         let bm = create_bookmark_inner(&db, &doc.id, 5, "Chương 2").unwrap();
         assert_eq!(list_bookmarks_inner(&db, &doc.id).unwrap().len(), 1);
+
+        // Kiểm tra xuất & nhập sao lưu LWW độc lập cho phân hệ PDF
+        let backup_path = root.join("pdf-backup.json");
+        let exp = export_backup_inner(&db, &backup_path).unwrap();
+        assert_eq!(exp.documents, 1);
+        assert_eq!(exp.bookmarks, 1);
+
         delete_bookmark_inner(&db, &bm.id).unwrap();
         assert!(list_bookmarks_inner(&db, &doc.id).unwrap().is_empty());
+
+        // Nhập lại backup cũ (updated_at nhỏ hơn thời điểm xoá -> LWW giữ trạng thái đã xoá)
+        let _imp = import_backup_inner(&db, &backup_path).unwrap();
 
         drop(db);
         let _ = std::fs::remove_dir_all(&root);

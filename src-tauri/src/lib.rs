@@ -88,6 +88,12 @@ pub fn run() {
             commands::pdf::pdf_create_bookmark,
             commands::pdf::pdf_update_bookmark,
             commands::pdf::pdf_delete_bookmark,
+            commands::pdf::pdf_apply_page_ops,
+            commands::pdf::pdf_split_document,
+            commands::pdf::pdf_write_exported_file,
+            commands::pdf::pdf_read_raw_file,
+            commands::pdf::pdf_export_backup,
+            commands::pdf::pdf_import_backup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running E-Sách Tauri application");

@@ -5,6 +5,7 @@
 //! nên có thể gỡ cả module mà không ảnh hưởng EPUB.
 
 pub mod metadata;
+pub mod page_ops;
 pub mod protocol;
 pub mod range;
 pub mod serve;
