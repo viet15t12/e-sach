@@ -34,6 +34,11 @@ import {
   type TextBoxPayload,
 } from "./annotationUtils";
 
+// Con trỏ SVG viền trắng + lõi đen độ tương phản cao, luôn thấy rõ trên cả nền PDF trắng lẫn giao diện tối
+// (tránh lỗi mất con trỏ của `cursor-crosshair`/`cursor-copy` trên một số theme Wayland/WebKitGTK).
+const CROSSHAIR_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 2v20M2 12h20' stroke='%23ffffff' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M12 2v20M2 12h20' stroke='%23111827' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, default`;
+const PEN_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M3 21l3.5-1L19 7.5 16.5 5 4 17.5 3 21z' fill='%23111827' stroke='%23ffffff' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") 3 21, default`;
+
 interface PdfAnnotationLayerProps {
   docId: string;
   pageNumber: number;
@@ -143,8 +148,17 @@ export function PdfAnnotationLayer({
       });
     };
 
+    const onDocMouseDown = () => {
+      // Đóng thanh chọn chữ ở trang khác khi người dùng bấm sang trang mới
+      setSelectionPopup(null);
+    };
+
     pageEl.addEventListener("mouseup", onMouseUp);
-    return () => pageEl.removeEventListener("mouseup", onMouseUp);
+    document.addEventListener("mousedown", onDocMouseDown);
+    return () => {
+      pageEl.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("mousedown", onDocMouseDown);
+    };
   }, [pageContainerRef, activeTool]);
 
   function getNormPoint(e: React.PointerEvent): NormPoint | null {
@@ -298,7 +312,16 @@ export function PdfAnnotationLayer({
     }
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(e?: React.PointerEvent) {
+    if (e) {
+      try {
+        if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+          (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+    }
     if (dragImg) {
       const { id, payload } = dragImg;
       setDragImg(null);
@@ -400,18 +423,24 @@ export function PdfAnnotationLayer({
   }
 
   const interactiveCapture = activeTool !== "select" || dragImg !== null;
+  const activeCursor =
+    !interactiveCapture
+      ? undefined
+      : activeTool === "ink"
+        ? PEN_CURSOR
+        : activeTool === "rect" || activeTool === "arrow" || activeTool === "line"
+          ? CROSSHAIR_CURSOR
+          : "pointer";
 
   return (
     <div
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      style={activeCursor ? { cursor: activeCursor } : undefined}
       className={`absolute inset-0 z-20 ${
-        interactiveCapture
-          ? activeTool === "ink" || activeTool === "rect" || activeTool === "arrow" || activeTool === "line"
-            ? "pointer-events-auto cursor-crosshair"
-            : "pointer-events-auto cursor-copy"
-          : "pointer-events-none"
+        interactiveCapture ? "pointer-events-auto" : "pointer-events-none"
       }`}
     >
       {/* Lớp SVG: Highlight / Underline / Strikeout / Ink / Shape */}
@@ -831,3 +860,4 @@ export function PdfAnnotationLayer({
     </div>
   );
 }
+
