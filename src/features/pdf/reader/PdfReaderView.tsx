@@ -1,0 +1,696 @@
+// Trình đọc PDF tốc độ cao (P2): Web Worker + Range 206 + Virtualization + LRU Canvas Pool,
+// cuộn liên tục 1/2 trang & từng trang đơn, zoom 25–400% + Fit Width/Page + Ctrl+wheel,
+// lịch sử Alt+←/→, xoay tạm thời, Outline + Thumbnails, tìm kiếm toàn văn Ctrl+F,
+// chế độ màu bảo vệ mắt (Sáng/Sepia/Tối), mở PDF có mật khẩu và tự động lưu tiến độ.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Lock, Search, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  PdfEngineAdapter,
+  PdfPasswordError,
+  type PdfColorMode,
+  type PdfOutlineItem,
+  type PdfSearchMatch,
+} from "@/features/pdf/engine/pdfEngine";
+import { pdfApi, pdfDocUrl, type PdfDocument, type PdfViewMode } from "@/lib/pdfApi";
+import { PdfPageCanvas } from "./PdfPageCanvas";
+import { PdfSidebar } from "./PdfSidebar";
+import { PdfToolbar } from "./PdfToolbar";
+import "./pdfReader.css";
+
+function loadColorMode(): PdfColorMode {
+  try {
+    const v = localStorage.getItem("esach_pdf_color_mode");
+    if (v === "light" || v === "sepia" || v === "dark") return v;
+  } catch {
+    // ignore
+  }
+  return "light";
+}
+
+interface PdfReaderViewProps {
+  docId: string;
+  onClose: () => void;
+}
+
+export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
+  const [docMeta, setDocMeta] = useState<PdfDocument | null>(null);
+  const [engine, setEngine] = useState<PdfEngineAdapter | null>(null);
+  const [outline, setOutline] = useState<PdfOutlineItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Hỗ trợ PDF có mật khẩu (spec mục 1)
+  const [passwordNeeded, setPasswordNeeded] = useState<"NEED_PASSWORD" | "INCORRECT_PASSWORD" | null>(
+    null,
+  );
+  const [passwordInput, setPasswordInput] = useState("");
+
+  // Trạng thái đọc
+  const [currentPage, setCurrentPage] = useState(1);
+  const [zoom, setZoom] = useState(1.0);
+  const [viewMode, setViewMode] = useState<PdfViewMode>("continuous");
+  const [rotation, setRotation] = useState(0);
+  const [colorMode, setColorMode] = useState<PdfColorMode>(loadColorMode);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // Lịch sử nhảy trang (Alt+← / Alt+→)
+  const [history, setHistory] = useState<number[]>([1]);
+  const [historyIdx, setHistoryIdx] = useState(0);
+
+  // Tìm kiếm toàn văn (Ctrl+F)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchMatches, setSearchMatches] = useState<PdfSearchMatch[]>([]);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const [searchScanning, setSearchScanning] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const initialRestoredRef = useRef(false);
+  const initialProgressRef = useRef<{ page: number; scrollRatio: number }>({
+    page: 1,
+    scrollRatio: 0,
+  });
+
+  // Tham chiếu mới nhất để lưu tiến độ chính xác khi unmount
+  const latestProgressRef = useRef({
+    page: 1,
+    zoom: 1.0,
+    viewMode: "continuous" as PdfViewMode,
+  });
+  latestProgressRef.current = { page: currentPage, zoom, viewMode };
+
+  const computeScrollRatio = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return 0;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 0) return 0;
+    return Math.min(1, Math.max(0, el.scrollTop / maxScroll));
+  }, []);
+
+  const persistProgressNow = useCallback(() => {
+    const p = latestProgressRef.current;
+    void pdfApi
+      .saveProgress({
+        docId,
+        page: p.page,
+        scrollRatio: computeScrollRatio(),
+        zoom: p.zoom,
+        viewMode: p.viewMode,
+      })
+      .catch(() => {});
+  }, [docId, computeScrollRatio]);
+
+  // Mở tài liệu PDF (metadata + tiến độ + PdfEngineAdapter)
+  const openWithPassword = useCallback(
+    async (password?: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const detail = await pdfApi.getDocument(docId);
+        setDocMeta(detail.doc);
+        const savedPage = Math.max(1, detail.progress.page || 1);
+        const savedZoom = Math.min(4, Math.max(0.25, detail.progress.zoom || 1.0));
+        const savedMode: PdfViewMode =
+          detail.progress.viewMode === "single" || detail.progress.viewMode === "double"
+            ? detail.progress.viewMode
+            : "continuous";
+
+        initialProgressRef.current = {
+          page: savedPage,
+          scrollRatio: detail.progress.scrollRatio || 0,
+        };
+        setCurrentPage(savedPage);
+        setZoom(savedZoom);
+        setViewMode(savedMode);
+        setHistory([savedPage]);
+        setHistoryIdx(0);
+
+        const adapter = await PdfEngineAdapter.open(pdfDocUrl(docId), password);
+        setPasswordNeeded(null);
+        setEngine(adapter);
+        setLoading(false);
+
+        // Nạp mục lục ở nền không chặn hiển thị trang đầu
+        void adapter.getOutline().then(setOutline).catch(() => {});
+      } catch (err: unknown) {
+        setLoading(false);
+        if (err instanceof PdfPasswordError) {
+          setPasswordNeeded(err.code);
+          return;
+        }
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [docId],
+  );
+
+  useEffect(() => {
+    initialRestoredRef.current = false;
+    void openWithPassword();
+  }, [openWithPassword]);
+
+  // Huỷ engine và lưu tiến độ khi đóng
+  useEffect(() => {
+    return () => {
+      persistProgressNow();
+      if (engine) {
+        void engine.destroy();
+      }
+    };
+  }, [engine, persistProgressNow]);
+
+  // Khôi phục vị trí trang đã lưu ngay sau khi khung trang mount
+  useEffect(() => {
+    if (!engine || initialRestoredRef.current) return;
+    initialRestoredRef.current = true;
+    const targetPage = Math.min(engine.numPages, Math.max(1, initialProgressRef.current.page));
+    setCurrentPage(targetPage);
+    if (viewMode !== "single" && targetPage > 1) {
+      requestAnimationFrame(() => {
+        const el = viewportRef.current?.querySelector<HTMLElement>(
+          `[data-pdf-page="${targetPage}"]`,
+        );
+        el?.scrollIntoView({ block: "start" });
+      });
+    }
+  }, [engine, viewMode]);
+
+  // Tự động lưu tiến độ (debounce 500ms)
+  useEffect(() => {
+    if (!engine) return;
+    const timer = window.setTimeout(() => {
+      persistProgressNow();
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [engine, currentPage, zoom, viewMode, persistProgressNow]);
+
+  // Cuộn đến 1 trang cụ thể
+  const scrollToPage = useCallback(
+    (page: number) => {
+      if (!engine) return;
+      const clamped = Math.min(engine.numPages, Math.max(1, page));
+      setCurrentPage(clamped);
+      if (viewMode !== "single") {
+        requestAnimationFrame(() => {
+          const el = viewportRef.current?.querySelector<HTMLElement>(
+            `[data-pdf-page="${clamped}"]`,
+          );
+          el?.scrollIntoView({ block: "start" });
+        });
+      }
+    },
+    [engine, viewMode],
+  );
+
+  // Nhảy trang có ghi lịch sử Alt+← / Alt+→
+  const navigateToPage = useCallback(
+    (page: number, recordHistory = true) => {
+      if (!engine) return;
+      const clamped = Math.min(engine.numPages, Math.max(1, page));
+      if (recordHistory && clamped !== currentPage) {
+        setHistory((prev) => {
+          const next = prev.slice(0, historyIdx + 1);
+          next.push(clamped);
+          return next.slice(-50);
+        });
+        setHistoryIdx((idx) => Math.min(idx + 1, 49));
+      }
+      scrollToPage(clamped);
+    },
+    [engine, currentPage, historyIdx, scrollToPage],
+  );
+
+  const goBackHistory = useCallback(() => {
+    if (historyIdx <= 0) return;
+    const nextIdx = historyIdx - 1;
+    setHistoryIdx(nextIdx);
+    scrollToPage(history[nextIdx]);
+  }, [history, historyIdx, scrollToPage]);
+
+  const goForwardHistory = useCallback(() => {
+    if (historyIdx >= history.length - 1) return;
+    const nextIdx = historyIdx + 1;
+    setHistoryIdx(nextIdx);
+    scrollToPage(history[nextIdx]);
+  }, [history, historyIdx, scrollToPage]);
+
+  // Fit Width & Fit Page
+  const handleFitWidth = useCallback(() => {
+    if (!engine || !viewportRef.current) return;
+    const base = engine.getDefaultPageSize();
+    const rotated = rotation % 180 !== 0;
+    const pageW = rotated ? base.height : base.width;
+    const availW = Math.max(240, viewportRef.current.clientWidth - 48);
+    const divisor = viewMode === "double" ? 2 : 1;
+    const nextZoom = Math.min(4.0, Math.max(0.25, (availW / divisor - (divisor > 1 ? 16 : 0)) / pageW));
+    setZoom(Math.round(nextZoom * 100) / 100);
+  }, [engine, rotation, viewMode]);
+
+  const handleFitPage = useCallback(() => {
+    if (!engine || !viewportRef.current) return;
+    const base = engine.getDefaultPageSize();
+    const rotated = rotation % 180 !== 0;
+    const pageW = rotated ? base.height : base.width;
+    const pageH = rotated ? base.width : base.height;
+    const availW = Math.max(240, viewportRef.current.clientWidth - 48);
+    const availH = Math.max(240, viewportRef.current.clientHeight - 40);
+    const divisor = viewMode === "double" ? 2 : 1;
+    const scaleW = (availW / divisor - (divisor > 1 ? 16 : 0)) / pageW;
+    const scaleH = availH / pageH;
+    const nextZoom = Math.min(4.0, Math.max(0.25, Math.min(scaleW, scaleH)));
+    setZoom(Math.round(nextZoom * 100) / 100);
+  }, [engine, rotation, viewMode]);
+
+  const handleColorModeChange = useCallback((mode: PdfColorMode) => {
+    setColorMode(mode);
+    try {
+      localStorage.setItem("esach_pdf_color_mode", mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Theo dõi trang đang xem khi cuộn ở chế độ continuous / double
+  useEffect(() => {
+    if (!engine || viewMode === "single") return;
+    const root = viewportRef.current;
+    if (!root) return;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        let bestPage: number | null = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
+            const p = Number((entry.target as HTMLElement).dataset.pdfPage);
+            if (!Number.isNaN(p)) {
+              bestRatio = entry.intersectionRatio;
+              bestPage = p;
+            }
+          }
+        }
+        if (bestPage !== null) {
+          setCurrentPage(bestPage);
+        }
+      },
+      { root, threshold: [0.15, 0.4, 0.7] },
+    );
+
+    const nodes = root.querySelectorAll<HTMLElement>("[data-pdf-page]");
+    nodes.forEach((n) => io.observe(n));
+    return () => io.disconnect();
+  }, [engine, viewMode]);
+
+  // Ctrl + lăn chuột để zoom mượt
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom((z) => Math.min(4.0, Math.max(0.25, Math.round((z + delta) * 100) / 100)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // Phím tắt toàn trình đọc: Ctrl+F, Alt+←/→, Ctrl+/- /0, mũi tên lật trang
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
+
+      if (e.key === "Escape" && searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery("");
+        setSearchMatches([]);
+        return;
+      }
+
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        goBackHistory();
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        goForwardHistory();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        setZoom((z) => Math.min(4.0, Math.round((z + 0.15) * 100) / 100));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "-") {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        e.preventDefault();
+        setZoom(1.0);
+        return;
+      }
+
+      if (isInput || !engine) return;
+
+      if (viewMode === "single") {
+        if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+          e.preventDefault();
+          navigateToPage(currentPage + 1, false);
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+          e.preventDefault();
+          navigateToPage(currentPage - 1, false);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [engine, viewMode, currentPage, searchOpen, goBackHistory, goForwardHistory, navigateToPage]);
+
+  // Tìm kiếm toàn văn chạy nền có thể huỷ
+  useEffect(() => {
+    if (!engine || !searchOpen) return;
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchMatches([]);
+      setActiveMatchIdx(0);
+      setSearchScanning(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setSearchScanning(true);
+      void engine
+        .searchText(
+          q,
+          (matches) => {
+            if (!controller.signal.aborted) {
+              setSearchMatches(matches);
+            }
+          },
+          controller.signal,
+        )
+        .then((finalMatches) => {
+          if (!controller.signal.aborted) {
+            setSearchScanning(false);
+            setActiveMatchIdx(0);
+            if (finalMatches.length > 0) {
+              navigateToPage(finalMatches[0].page);
+            }
+          }
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [engine, searchOpen, searchQuery, navigateToPage]);
+
+  const jumpSearchMatch = useCallback(
+    (delta: number) => {
+      if (searchMatches.length === 0) return;
+      const next = (activeMatchIdx + delta + searchMatches.length) % searchMatches.length;
+      setActiveMatchIdx(next);
+      navigateToPage(searchMatches[next].page);
+    },
+    [searchMatches, activeMatchIdx, navigateToPage],
+  );
+
+  const activeMatch = searchMatches[activeMatchIdx] ?? null;
+
+  // Danh sách trang cần render (virtualization: chỉ ±2 trang quanh trang hiện tại)
+  const pageNumbers = useMemo(
+    () => (engine ? Array.from({ length: engine.numPages }, (_, i) => i + 1) : []),
+    [engine],
+  );
+
+  const renderRadius = viewMode === "double" ? 3 : 2;
+  const themeClass =
+    colorMode === "sepia"
+      ? "esach-pdf-theme-sepia bg-[#efe7d6]"
+      : colorMode === "dark"
+        ? "esach-pdf-theme-dark bg-[#18181b]"
+        : "bg-muted/60";
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+      <PdfToolbar
+        title={docMeta?.title ?? "Đang mở PDF…"}
+        currentPage={currentPage}
+        numPages={engine?.numPages ?? docMeta?.pageCount ?? 0}
+        zoom={zoom}
+        viewMode={viewMode}
+        colorMode={colorMode}
+        sidebarOpen={sidebarOpen}
+        searchOpen={searchOpen}
+        canGoBack={historyIdx > 0}
+        canGoForward={historyIdx < history.length - 1}
+        onClose={() => {
+          persistProgressNow();
+          onClose();
+        }}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSearch={() => {
+          setSearchOpen((v) => {
+            const next = !v;
+            if (next) requestAnimationFrame(() => searchInputRef.current?.focus());
+            return next;
+          });
+        }}
+        onGoBack={goBackHistory}
+        onGoForward={goForwardHistory}
+        onGoToPage={(p) => navigateToPage(p)}
+        onZoomChange={setZoom}
+        onFitWidth={handleFitWidth}
+        onFitPage={handleFitPage}
+        onViewModeChange={setViewMode}
+        onRotate={() => setRotation((r) => (r + 90) % 360)}
+        onColorModeChange={handleColorModeChange}
+      />
+
+      {/* Thanh tìm kiếm Ctrl+F */}
+      {searchOpen && (
+        <div className="flex items-center justify-end gap-2 border-b border-border bg-card/95 px-4 py-1.5 text-xs">
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              placeholder="Tìm trong tài liệu…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  jumpSearchMatch(e.shiftKey ? -1 : 1);
+                }
+              }}
+              className="w-64 rounded-md border border-input bg-background py-1 pl-8 pr-2.5 text-xs outline-none focus:ring-1 focus:ring-ring"
+            />
+          </div>
+
+          <span className="min-w-20 text-center text-muted-foreground">
+            {searchScanning
+              ? `Đang quét (${searchMatches.length})…`
+              : searchQuery.trim()
+                ? searchMatches.length > 0
+                  ? `${activeMatchIdx + 1} / ${searchMatches.length}`
+                  : "Không khớp"
+                : ""}
+          </span>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            disabled={searchMatches.length === 0}
+            onClick={() => jumpSearchMatch(-1)}
+            title="Kết quả trước (Shift+Enter)"
+          >
+            <ChevronUp className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            disabled={searchMatches.length === 0}
+            onClick={() => jumpSearchMatch(1)}
+            title="Kết quả tiếp theo (Enter)"
+          >
+            <ChevronDown className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+              setSearchMatches([]);
+            }}
+            title="Đóng tìm kiếm (Esc)"
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
+
+      {/* Phần thân: Sidebar + Viewport cuộn ảo hoá */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {sidebarOpen && engine && (
+          <PdfSidebar
+            engine={engine}
+            outline={outline}
+            currentPage={currentPage}
+            rotation={rotation}
+            onJumpToPage={(p) => navigateToPage(p)}
+          />
+        )}
+
+        <div
+          ref={viewportRef}
+          className={`relative flex-1 overflow-auto p-6 transition-colors ${themeClass}`}
+        >
+          {/* Hộp nhập mật khẩu cho PDF được bảo vệ */}
+          {passwordNeeded && (
+            <div className="mx-auto mt-20 max-w-sm rounded-lg border border-border bg-card p-5 shadow-md">
+              <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <Lock className="h-4 w-4 text-amber-500" />
+                <span>PDF được bảo vệ bằng mật khẩu</span>
+              </div>
+              {passwordNeeded === "INCORRECT_PASSWORD" && (
+                <p className="mb-2 text-xs text-destructive">Mật khẩu không đúng, vui lòng thử lại.</p>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void openWithPassword(passwordInput);
+                }}
+                className="flex flex-col gap-2.5"
+              >
+                <input
+                  autoFocus
+                  type="password"
+                  placeholder="Nhập mật khẩu mở file…"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  className="rounded-md border border-input bg-background px-3 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring"
+                />
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                    Đóng
+                  </Button>
+                  <Button type="submit" size="sm">
+                    Mở tài liệu
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {loading && !passwordNeeded && (
+            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+              Đang tải tài liệu PDF…
+            </div>
+          )}
+
+          {error && !passwordNeeded && (
+            <div className="mx-auto mt-16 max-w-md rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+              <p className="font-semibold">Không thể mở tài liệu PDF</p>
+              <p className="mt-1 text-xs">{error}</p>
+            </div>
+          )}
+
+          {engine && !loading && !error && (
+            viewMode === "single" ? (
+              <div className="flex min-h-full items-start justify-center">
+                <PdfPageCanvas
+                  key={currentPage}
+                  engine={engine}
+                  pageNumber={currentPage}
+                  scale={zoom}
+                  rotation={rotation}
+                  shouldRender={true}
+                  searchQuery={searchOpen ? searchQuery : ""}
+                  activeMatchIndexInPage={
+                    activeMatch?.page === currentPage ? activeMatch.matchIndexInPage : null
+                  }
+                />
+              </div>
+            ) : viewMode === "double" ? (
+              <div className="mx-auto flex flex-col items-center gap-4">
+                {Array.from({ length: Math.ceil(engine.numPages / 2) }, (_, pairIdx) => {
+                  const leftPage = pairIdx * 2 + 1;
+                  const rightPage = leftPage + 1 <= engine.numPages ? leftPage + 1 : null;
+                  return (
+                    <div key={leftPage} className="flex items-start justify-center gap-4">
+                      <PdfPageCanvas
+                        engine={engine}
+                        pageNumber={leftPage}
+                        scale={zoom}
+                        rotation={rotation}
+                        shouldRender={Math.abs(leftPage - currentPage) <= renderRadius}
+                        searchQuery={searchOpen ? searchQuery : ""}
+                        activeMatchIndexInPage={
+                          activeMatch?.page === leftPage ? activeMatch.matchIndexInPage : null
+                        }
+                      />
+                      {rightPage !== null && (
+                        <PdfPageCanvas
+                          engine={engine}
+                          pageNumber={rightPage}
+                          scale={zoom}
+                          rotation={rotation}
+                          shouldRender={Math.abs(rightPage - currentPage) <= renderRadius}
+                          searchQuery={searchOpen ? searchQuery : ""}
+                          activeMatchIndexInPage={
+                            activeMatch?.page === rightPage ? activeMatch.matchIndexInPage : null
+                          }
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mx-auto flex flex-col items-center gap-4">
+                {pageNumbers.map((p) => (
+                  <PdfPageCanvas
+                    key={p}
+                    engine={engine}
+                    pageNumber={p}
+                    scale={zoom}
+                    rotation={rotation}
+                    shouldRender={Math.abs(p - currentPage) <= renderRadius}
+                    searchQuery={searchOpen ? searchQuery : ""}
+                    activeMatchIndexInPage={
+                      activeMatch?.page === p ? activeMatch.matchIndexInPage : null
+                    }
+                  />
+                ))}
+              </div>
+            )
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
