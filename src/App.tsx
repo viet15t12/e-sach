@@ -113,7 +113,7 @@ export default function App() {
         </nav>
 
         <div className="border-t px-2 pt-3 text-xs text-muted-foreground">
-          E-Sách · v1.0.2
+          E-Sách · v1.1.0
         </div>
       </aside>
 
