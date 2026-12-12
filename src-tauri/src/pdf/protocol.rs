@@ -44,9 +44,13 @@ fn respond<R: Runtime>(app: &tauri::AppHandle<R>, request: &Request<Vec<u8>>) ->
     build(serve_file(&path, request.method().as_str(), range))
 }
 
-/// `/doc/<id>` -> `<id>`. Chỉ nhận ký tự `[A-Za-z0-9-]` (UUID) để loại path traversal.
+/// `/doc/<id>` hoặc `/doc%2F<id>` (do `convertFileSrc` của Tauri encode dấu `/`) -> `<id>`.
+/// Chỉ nhận ký tự `[A-Za-z0-9-]` (UUID) để loại path traversal.
 fn doc_id_from_path(path: &str) -> Option<&str> {
-    let id = path.strip_prefix("/doc/")?;
+    let id = path
+        .strip_prefix("/doc/")
+        .or_else(|| path.strip_prefix("/doc%2F"))
+        .or_else(|| path.strip_prefix("/doc%2f"))?;
     if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         Some(id)
     } else {
@@ -95,6 +99,14 @@ mod tests {
     fn accepts_uuid_paths() {
         assert_eq!(
             doc_id_from_path("/doc/3f2b8c1e-9a4d-4e0b-8f6a-1c2d3e4f5a6b"),
+            Some("3f2b8c1e-9a4d-4e0b-8f6a-1c2d3e4f5a6b")
+        );
+        assert_eq!(
+            doc_id_from_path("/doc%2F3f2b8c1e-9a4d-4e0b-8f6a-1c2d3e4f5a6b"),
+            Some("3f2b8c1e-9a4d-4e0b-8f6a-1c2d3e4f5a6b")
+        );
+        assert_eq!(
+            doc_id_from_path("/doc%2f3f2b8c1e-9a4d-4e0b-8f6a-1c2d3e4f5a6b"),
             Some("3f2b8c1e-9a4d-4e0b-8f6a-1c2d3e4f5a6b")
         );
     }
