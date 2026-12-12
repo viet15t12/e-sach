@@ -1,0 +1,833 @@
+// Lớp chú thích không phá huỷ (P3): SVG + HTML overlay theo toạ độ chuẩn hoá 0..1.
+// Hỗ trợ: Highlight / Gạch chân / Gạch ngang (bôi đen trên TextLayer), Sticky Note,
+// Text Box, Vẽ tay (Ramer–Douglas–Peucker), Hình khối (Khung/Mũi tên/Đường thẳng), Ảnh/Chữ ký.
+
+import { useEffect, useRef, useState } from "react";
+import {
+  Highlighter,
+  MessageSquare,
+  Strikethrough,
+  Trash2,
+  Underline,
+  X,
+} from "lucide-react";
+import {
+  type CreatePdfAnnotationInput,
+  type PdfAnnotation,
+  type PdfAnnotationType,
+  type UpdatePdfAnnotationInput,
+} from "@/lib/pdfApi";
+import {
+  clamp01,
+  PDF_ANNOTATION_COLORS,
+  pointsToSvgPath,
+  rdpSimplify,
+  safeParsePayload,
+  type HighlightPayload,
+  type ImagePayload,
+  type InkPayload,
+  type NormPoint,
+  type NormRect,
+  type NotePayload,
+  type PdfAnnotationTool,
+  type ShapePayload,
+  type TextBoxPayload,
+} from "./annotationUtils";
+
+interface PdfAnnotationLayerProps {
+  docId: string;
+  pageNumber: number;
+  scale: number;
+  pageContainerRef: React.RefObject<HTMLDivElement | null>;
+  annotations: PdfAnnotation[];
+  activeTool: PdfAnnotationTool;
+  activeColor: string;
+  pendingImageDataUrl: string | null;
+  onCreateAnnotation: (input: CreatePdfAnnotationInput) => Promise<PdfAnnotation | null>;
+  onUpdateAnnotation: (input: UpdatePdfAnnotationInput) => Promise<void>;
+  onDeleteAnnotation: (id: string) => Promise<void>;
+  onConsumePendingImage?: () => void;
+}
+
+interface PendingSelection {
+  quote: string;
+  rects: NormRect[];
+  anchorX: number; // 0..1
+  anchorY: number; // 0..1
+}
+
+export function PdfAnnotationLayer({
+  docId,
+  pageNumber,
+  scale,
+  pageContainerRef,
+  annotations,
+  activeTool,
+  activeColor,
+  pendingImageDataUrl,
+  onCreateAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onConsumePendingImage,
+}: PdfAnnotationLayerProps) {
+  const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [selectionPopup, setSelectionPopup] = useState<PendingSelection | null>(null);
+  const [selStyle, setSelStyle] = useState<"highlight" | "underline" | "strikeout">("highlight");
+
+  // Trạng thái vẽ tay / kéo hình khối trực tiếp
+  const [liveInk, setLiveInk] = useState<NormPoint[] | null>(null);
+  const [liveShape, setLiveShape] = useState<ShapePayload | null>(null);
+  const drawingRef = useRef(false);
+
+  // Kéo di chuyển ảnh/chữ ký
+  const [dragImg, setDragImg] = useState<{
+    id: string;
+    payload: ImagePayload;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+
+  // Đồng bộ draft ghi chú khi chọn 1 annotation
+  const selectedAnn = annotations.find((a) => a.id === selectedAnnId) ?? null;
+  useEffect(() => {
+    if (selectedAnn) {
+      setNoteDraft(selectedAnn.bodyMd);
+    }
+  }, [selectedAnn?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Bắt sự kiện bôi đen chữ trên TextLayer ở chế độ `select`
+  useEffect(() => {
+    const pageEl = pageContainerRef.current;
+    if (!pageEl || activeTool !== "select") {
+      setSelectionPopup(null);
+      return;
+    }
+
+    const onMouseUp = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) {
+        setSelectionPopup(null);
+        return;
+      }
+      const text = sel.toString().trim();
+      if (!text) {
+        setSelectionPopup(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!pageEl.contains(range.commonAncestorContainer)) {
+        return;
+      }
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
+      const clientRects = Array.from(range.getClientRects()).filter(
+        (r) => r.width > 1 && r.height > 1,
+      );
+      if (clientRects.length === 0) return;
+
+      const rects: NormRect[] = clientRects.map((r) => ({
+        x: clamp01((r.left - pageRect.left) / pageRect.width),
+        y: clamp01((r.top - pageRect.top) / pageRect.height),
+        w: clamp01(r.width / pageRect.width),
+        h: clamp01(r.height / pageRect.height),
+      }));
+
+      const first = rects[0];
+      setSelectionPopup({
+        quote: text.slice(0, 500),
+        rects,
+        anchorX: Math.min(0.85, Math.max(0.15, first.x + first.w / 2)),
+        anchorY: Math.max(0.03, first.y),
+      });
+    };
+
+    pageEl.addEventListener("mouseup", onMouseUp);
+    return () => pageEl.removeEventListener("mouseup", onMouseUp);
+  }, [pageContainerRef, activeTool]);
+
+  function getNormPoint(e: React.PointerEvent): NormPoint | null {
+    const pageEl = pageContainerRef.current;
+    if (!pageEl) return null;
+    const r = pageEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: clamp01((e.clientX - r.left) / r.width),
+      y: clamp01((e.clientY - r.top) / r.height),
+    };
+  }
+
+  async function createFromSelection(color: string, type: PdfAnnotationType = selStyle) {
+    if (!selectionPopup) return;
+    const payload: HighlightPayload = { rects: selectionPopup.rects };
+    await onCreateAnnotation({
+      docId,
+      page: pageNumber,
+      type,
+      color,
+      opacity: type === "highlight" ? 0.42 : 0.9,
+      payloadJson: JSON.stringify(payload),
+      quote: selectionPopup.quote,
+      bodyMd: "",
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelectionPopup(null);
+  }
+
+  function handlePointerDown(e: React.PointerEvent) {
+    if (activeTool === "select") return;
+    if (e.button !== 0) return;
+    const pt = getNormPoint(e);
+    if (!pt) return;
+
+    if (activeTool === "note") {
+      e.preventDefault();
+      const payload: NotePayload = { x: pt.x, y: pt.y };
+      void onCreateAnnotation({
+        docId,
+        page: pageNumber,
+        type: "note",
+        color: activeColor,
+        opacity: 1,
+        payloadJson: JSON.stringify(payload),
+        bodyMd: "",
+      }).then((created) => {
+        if (created) setSelectedAnnId(created.id);
+      });
+      return;
+    }
+
+    if (activeTool === "textbox") {
+      e.preventDefault();
+      const payload: TextBoxPayload = {
+        x: Math.min(0.75, pt.x),
+        y: Math.min(0.9, pt.y),
+        w: 0.28,
+        h: 0.08,
+        fontSize: 13,
+        bg: "white",
+      };
+      void onCreateAnnotation({
+        docId,
+        page: pageNumber,
+        type: "textbox",
+        color: "#111827",
+        opacity: 1,
+        payloadJson: JSON.stringify(payload),
+        bodyMd: "Nhập văn bản…",
+      }).then((created) => {
+        if (created) setSelectedAnnId(created.id);
+      });
+      return;
+    }
+
+    if (activeTool === "image" && pendingImageDataUrl) {
+      e.preventDefault();
+      const payload: ImagePayload = {
+        x: Math.max(0, Math.min(0.75, pt.x - 0.12)),
+        y: Math.max(0, Math.min(0.85, pt.y - 0.05)),
+        w: 0.24,
+        h: 0.1,
+        dataUrl: pendingImageDataUrl,
+      };
+      void onCreateAnnotation({
+        docId,
+        page: pageNumber,
+        type: "image",
+        color: activeColor,
+        opacity: 1,
+        payloadJson: JSON.stringify(payload),
+        bodyMd: "",
+      }).then(() => {
+        onConsumePendingImage?.();
+      });
+      return;
+    }
+
+    if (activeTool === "ink") {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      drawingRef.current = true;
+      setLiveInk([pt]);
+      return;
+    }
+
+    if (activeTool === "rect" || activeTool === "arrow" || activeTool === "line") {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      drawingRef.current = true;
+      setLiveShape({
+        kind: activeTool,
+        x1: pt.x,
+        y1: pt.y,
+        x2: pt.x,
+        y2: pt.y,
+        strokeWidth: 2.5,
+      });
+    }
+  }
+
+  function handlePointerMove(e: React.PointerEvent) {
+    if (dragImg) {
+      const pt = getNormPoint(e);
+      if (!pt) return;
+      setDragImg((prev) =>
+        prev
+          ? {
+              ...prev,
+              payload: {
+                ...prev.payload,
+                x: clamp01(pt.x - prev.offsetX),
+                y: clamp01(pt.y - prev.offsetY),
+              },
+            }
+          : null,
+      );
+      return;
+    }
+
+    if (!drawingRef.current) return;
+    const pt = getNormPoint(e);
+    if (!pt) return;
+
+    if (activeTool === "ink") {
+      setLiveInk((prev) => (prev ? [...prev, pt] : [pt]));
+    } else if (liveShape) {
+      setLiveShape((prev) => (prev ? { ...prev, x2: pt.x, y2: pt.y } : null));
+    }
+  }
+
+  function handlePointerUp() {
+    if (dragImg) {
+      const { id, payload } = dragImg;
+      setDragImg(null);
+      void onUpdateAnnotation({ id, payloadJson: JSON.stringify(payload) });
+      return;
+    }
+
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
+
+    if (activeTool === "ink" && liveInk && liveInk.length >= 2) {
+      const simplified = rdpSimplify(liveInk, 0.0022);
+      const payload: InkPayload = { points: simplified, strokeWidth: 2.5 };
+      setLiveInk(null);
+      void onCreateAnnotation({
+        docId,
+        page: pageNumber,
+        type: "ink",
+        color: activeColor,
+        opacity: 0.9,
+        payloadJson: JSON.stringify(payload),
+        bodyMd: "",
+      });
+      return;
+    }
+    setLiveInk(null);
+
+    if (liveShape) {
+      const dist = Math.hypot(liveShape.x2 - liveShape.x1, liveShape.y2 - liveShape.y1);
+      const shapeToSave = liveShape;
+      setLiveShape(null);
+      if (dist > 0.01) {
+        void onCreateAnnotation({
+          docId,
+          page: pageNumber,
+          type: "shape",
+          color: activeColor,
+          opacity: 0.95,
+          payloadJson: JSON.stringify(shapeToSave),
+          bodyMd: "",
+        });
+      }
+    }
+  }
+
+  function renderShapeSvg(shape: ShapePayload, color: string, key: string, onClick?: () => void) {
+    const x1 = shape.x1 * 1000;
+    const y1 = shape.y1 * 1000;
+    const x2 = shape.x2 * 1000;
+    const y2 = shape.y2 * 1000;
+    const sw = (shape.strokeWidth || 2.5) * 1.4;
+
+    if (shape.kind === "rect") {
+      return (
+        <rect
+          key={key}
+          x={Math.min(x1, x2)}
+          y={Math.min(y1, y2)}
+          width={Math.abs(x2 - x1)}
+          height={Math.abs(y2 - y1)}
+          fill="transparent"
+          stroke={color}
+          strokeWidth={sw}
+          className="pointer-events-auto cursor-pointer"
+          onClick={onClick}
+        />
+      );
+    }
+
+    if (shape.kind === "arrow") {
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const headLen = 18;
+      const p1x = x2 - headLen * Math.cos(angle - Math.PI / 6);
+      const p1y = y2 - headLen * Math.sin(angle - Math.PI / 6);
+      const p2x = x2 - headLen * Math.cos(angle + Math.PI / 6);
+      const p2y = y2 - headLen * Math.sin(angle + Math.PI / 6);
+      return (
+        <g key={key} className="pointer-events-auto cursor-pointer" onClick={onClick}>
+          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={color} strokeWidth={sw} strokeLinecap="round" />
+          <polygon points={`${x2},${y2} ${p1x},${p1y} ${p2x},${p2y}`} fill={color} />
+        </g>
+      );
+    }
+
+    return (
+      <line
+        key={key}
+        x1={x1}
+        y1={y1}
+        x2={x2}
+        y2={y2}
+        stroke={color}
+        strokeWidth={sw}
+        strokeLinecap="round"
+        className="pointer-events-auto cursor-pointer"
+        onClick={onClick}
+      />
+    );
+  }
+
+  const interactiveCapture = activeTool !== "select" || dragImg !== null;
+
+  return (
+    <div
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      className={`absolute inset-0 z-20 ${
+        interactiveCapture
+          ? activeTool === "ink" || activeTool === "rect" || activeTool === "arrow" || activeTool === "line"
+            ? "pointer-events-auto cursor-crosshair"
+            : "pointer-events-auto cursor-copy"
+          : "pointer-events-none"
+      }`}
+    >
+      {/* Lớp SVG: Highlight / Underline / Strikeout / Ink / Shape */}
+      <svg
+        viewBox="0 0 1000 1000"
+        preserveAspectRatio="none"
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      >
+        {annotations.map((ann) => {
+          if (ann.type === "highlight" || ann.type === "underline" || ann.type === "strikeout") {
+            const p = safeParsePayload<HighlightPayload>(ann.payloadJson);
+            if (!p?.rects) return null;
+            return (
+              <g
+                key={ann.id}
+                className="pointer-events-auto cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedAnnId(ann.id);
+                }}
+              >
+                {p.rects.map((r, idx) => {
+                  if (ann.type === "highlight") {
+                    return (
+                      <rect
+                        key={idx}
+                        x={r.x * 1000}
+                        y={r.y * 1000}
+                        width={r.w * 1000}
+                        height={r.h * 1000}
+                        fill={ann.color}
+                        fillOpacity={ann.opacity}
+                      />
+                    );
+                  }
+                  if (ann.type === "underline") {
+                    const y = (r.y + r.h) * 1000;
+                    return (
+                      <g key={idx}>
+                        <rect
+                          x={r.x * 1000}
+                          y={r.y * 1000}
+                          width={r.w * 1000}
+                          height={r.h * 1000}
+                          fill="transparent"
+                        />
+                        <line
+                          x1={r.x * 1000}
+                          y1={y}
+                          x2={(r.x + r.w) * 1000}
+                          y2={y}
+                          stroke={ann.color}
+                          strokeWidth={3}
+                        />
+                      </g>
+                    );
+                  }
+                  const midY = (r.y + r.h * 0.52) * 1000;
+                  return (
+                    <g key={idx}>
+                      <rect
+                        x={r.x * 1000}
+                        y={r.y * 1000}
+                        width={r.w * 1000}
+                        height={r.h * 1000}
+                        fill="transparent"
+                      />
+                      <line
+                        x1={r.x * 1000}
+                        y1={midY}
+                        x2={(r.x + r.w) * 1000}
+                        y2={midY}
+                        stroke={ann.color}
+                        strokeWidth={3}
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          }
+
+          if (ann.type === "ink") {
+            const p = safeParsePayload<InkPayload>(ann.payloadJson);
+            if (!p?.points?.length) return null;
+            return (
+              <path
+                key={ann.id}
+                d={pointsToSvgPath(p.points)}
+                fill="none"
+                stroke={ann.color}
+                strokeWidth={(p.strokeWidth || 2.5) * 1.4}
+                strokeOpacity={ann.opacity}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="pointer-events-auto cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedAnnId(ann.id);
+                }}
+              />
+            );
+          }
+
+          if (ann.type === "shape") {
+            const p = safeParsePayload<ShapePayload>(ann.payloadJson);
+            if (!p) return null;
+            return renderShapeSvg(p, ann.color, ann.id, () => setSelectedAnnId(ann.id));
+          }
+
+          return null;
+        })}
+
+        {/* Xem trước nét vẽ tay / hình khối đang kéo */}
+        {liveInk && liveInk.length >= 2 && (
+          <path
+            d={pointsToSvgPath(liveInk)}
+            fill="none"
+            stroke={activeColor}
+            strokeWidth={3.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {liveShape && renderShapeSvg(liveShape, activeColor, "__live_shape__")}
+      </svg>
+
+      {/* Lớp HTML: Sticky Notes, Text Boxes, Images/Signatures */}
+      {annotations.map((ann) => {
+        if (ann.type === "note") {
+          const p = safeParsePayload<NotePayload>(ann.payloadJson);
+          if (!p) return null;
+          return (
+            <button
+              key={ann.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedAnnId(ann.id);
+              }}
+              title={ann.bodyMd || "Ghi chú dính"}
+              style={{
+                left: `${p.x * 100}%`,
+                top: `${p.y * 100}%`,
+                backgroundColor: ann.color,
+              }}
+              className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/20 p-1.5 text-neutral-900 shadow-md transition-transform hover:scale-110"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+            </button>
+          );
+        }
+
+        if (ann.type === "textbox") {
+          const p = safeParsePayload<TextBoxPayload>(ann.payloadJson);
+          if (!p) return null;
+          const isEditing = selectedAnnId === ann.id;
+          return (
+            <div
+              key={ann.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedAnnId(ann.id);
+              }}
+              style={{
+                left: `${p.x * 100}%`,
+                top: `${p.y * 100}%`,
+                width: `${p.w * 100}%`,
+                minHeight: `${p.h * 100}%`,
+                fontSize: `${Math.max(10, Math.round(p.fontSize * scale))}px`,
+                color: ann.color,
+                backgroundColor: p.bg === "white" ? "rgba(255,255,255,0.92)" : "transparent",
+              }}
+              className={`pointer-events-auto absolute rounded border px-1.5 py-1 leading-snug ${
+                isEditing
+                  ? "border-primary shadow-md ring-1 ring-primary"
+                  : "border-dashed border-neutral-400/70 hover:border-primary"
+              }`}
+            >
+              {isEditing ? (
+                <div className="flex flex-col gap-1">
+                  <textarea
+                    autoFocus
+                    rows={2}
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    className="w-full resize-both bg-transparent text-inherit outline-none"
+                  />
+                  <div className="flex items-center justify-between gap-1 border-t border-neutral-200 pt-1 text-[11px] text-neutral-700">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const nextBg = p.bg === "white" ? "transparent" : "white";
+                        void onUpdateAnnotation({
+                          id: ann.id,
+                          payloadJson: JSON.stringify({ ...p, bg: nextBg }),
+                        });
+                      }}
+                      className="rounded border border-neutral-300 px-1.5 py-0.5 hover:bg-neutral-100"
+                    >
+                      {p.bg === "white" ? "Nền trắng" : "Trong suốt"}
+                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onUpdateAnnotation({ id: ann.id, bodyMd: noteDraft });
+                          setSelectedAnnId(null);
+                        }}
+                        className="rounded bg-neutral-900 px-2 py-0.5 text-white hover:bg-neutral-700"
+                      >
+                        Lưu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onDeleteAnnotation(ann.id);
+                          setSelectedAnnId(null);
+                        }}
+                        className="rounded p-0.5 text-red-600 hover:bg-red-50"
+                        title="Xoá Text Box"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="whitespace-pre-wrap">{ann.bodyMd || "Text Box"}</div>
+              )}
+            </div>
+          );
+        }
+
+        if (ann.type === "image") {
+          const parsed = safeParsePayload<ImagePayload>(ann.payloadJson);
+          if (!parsed) return null;
+          const p = dragImg?.id === ann.id ? dragImg.payload : parsed;
+          return (
+            <div
+              key={ann.id}
+              onPointerDown={(e) => {
+                if (activeTool !== "select") return;
+                e.stopPropagation();
+                const pt = getNormPoint(e);
+                if (!pt) return;
+                setDragImg({
+                  id: ann.id,
+                  payload: p,
+                  offsetX: pt.x - p.x,
+                  offsetY: pt.y - p.y,
+                });
+              }}
+              style={{
+                left: `${p.x * 100}%`,
+                top: `${p.y * 100}%`,
+                width: `${p.w * 100}%`,
+                height: `${p.h * 100}%`,
+              }}
+              className="group pointer-events-auto absolute cursor-move rounded border border-transparent hover:border-primary/70"
+            >
+              <img
+                src={p.dataUrl}
+                alt="Chữ ký / Ảnh chèn"
+                draggable={false}
+                className="h-full w-full object-contain"
+              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onDeleteAnnotation(ann.id);
+                }}
+                title="Xoá ảnh/chữ ký"
+                className="absolute -right-2 -top-2 hidden rounded-full bg-destructive p-1 text-white shadow group-hover:block"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        }
+
+        return null;
+      })}
+
+      {/* Thanh nổi khi bôi đen chữ trên TextLayer */}
+      {selectionPopup && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${selectionPopup.anchorX * 100}%`,
+            top: `${selectionPopup.anchorY * 100}%`,
+          }}
+          className="pointer-events-auto absolute z-30 flex -translate-x-1/2 -translate-y-full items-center gap-1.5 rounded-lg border border-border bg-popover px-2 py-1.5 text-popover-foreground shadow-lg"
+        >
+          <div className="flex items-center gap-0.5 border-r border-border pr-1.5">
+            <button
+              type="button"
+              onClick={() => setSelStyle("highlight")}
+              title="Highlight"
+              className={`rounded p-1 ${selStyle === "highlight" ? "bg-secondary" : "hover:bg-accent"}`}
+            >
+              <Highlighter className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelStyle("underline")}
+              title="Gạch chân"
+              className={`rounded p-1 ${selStyle === "underline" ? "bg-secondary" : "hover:bg-accent"}`}
+            >
+              <Underline className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelStyle("strikeout")}
+              title="Gạch ngang"
+              className={`rounded p-1 ${selStyle === "strikeout" ? "bg-secondary" : "hover:bg-accent"}`}
+            >
+              <Strikethrough className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            {PDF_ANNOTATION_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                title={c.label}
+                onClick={() => void createFromSelection(c.hex)}
+                style={{ backgroundColor: c.hex }}
+                className="h-4 w-4 rounded-full border border-black/20 transition-transform hover:scale-125"
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectionPopup(null)}
+            className="rounded p-0.5 text-muted-foreground hover:bg-accent"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Popup xem/sửa ghi chú cho Highlight / Note / Ink / Shape */}
+      {selectedAnn && selectedAnn.type !== "textbox" && selectedAnn.type !== "image" && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto absolute right-3 top-3 z-30 w-64 rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-xl"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-semibold">Ghi chú (Trang {pageNumber})</span>
+            <button
+              type="button"
+              onClick={() => setSelectedAnnId(null)}
+              className="rounded p-0.5 text-muted-foreground hover:bg-accent"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {selectedAnn.quote && (
+            <blockquote className="mb-2 line-clamp-2 border-l-2 border-primary/50 pl-2 italic text-muted-foreground">
+              “{selectedAnn.quote}”
+            </blockquote>
+          )}
+
+          <div className="mb-2 flex items-center gap-1">
+            {PDF_ANNOTATION_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                onClick={() => void onUpdateAnnotation({ id: selectedAnn.id, color: c.hex })}
+                style={{ backgroundColor: c.hex }}
+                className={`h-4 w-4 rounded-full border ${
+                  selectedAnn.color === c.hex ? "scale-110 border-foreground ring-1 ring-ring" : "border-black/20"
+                }`}
+              />
+            ))}
+          </div>
+
+          <textarea
+            rows={3}
+            placeholder="Nhập ghi chú Markdown…"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            className="mb-2 w-full rounded border border-input bg-background p-2 text-xs outline-none focus:ring-1 focus:ring-ring"
+          />
+
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                void onDeleteAnnotation(selectedAnn.id);
+                setSelectedAnnId(null);
+              }}
+              className="flex items-center gap-1 rounded px-2 py-1 text-destructive hover:bg-destructive/15"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Xoá</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void onUpdateAnnotation({ id: selectedAnn.id, bodyMd: noteDraft });
+                setSelectedAnnId(null);
+              }}
+              className="rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:opacity-90"
+            >
+              Lưu ghi chú
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
