@@ -163,6 +163,7 @@ export function PdfPageCanvas({
         if (!targetTextDiv || cancelled) return;
         targetTextDiv.innerHTML = "";
         targetTextDiv.style.setProperty("--scale-factor", String(viewport.scale));
+        targetTextDiv.style.setProperty("--total-scale-factor", String(viewport.scale));
 
         const textContent = await page.getTextContent();
         if (cancelled) return;
@@ -227,7 +228,7 @@ export function PdfPageCanvas({
   return (
     <div
       data-pdf-page={pageNumber}
-      className="esach-pdf-page shrink-0"
+      className="esach-pdf-page relative shrink-0 overflow-hidden select-none bg-white shadow-md"
       style={{ width: cssWidth, height: cssHeight }}
     >
       {!rendered && (
@@ -236,7 +237,11 @@ export function PdfPageCanvas({
         </div>
       )}
       <canvas ref={canvasRef} className="block" />
-      <div ref={textLayerRef} className="esach-pdf-text-layer" />
+      <div
+        ref={textLayerRef}
+        className="esach-pdf-text-layer absolute inset-0 z-10 overflow-clip select-text leading-none text-transparent"
+      />
     </div>
   );
 }
+

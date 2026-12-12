@@ -1,4 +1,4 @@
-/* Scoped styles for PDF.js TextLayer selection, Ctrl+F highlights, and eye-protection color modes */
+/* Scoped styles for PDF.js v6 TextLayer selection, Ctrl+F highlights, and eye-protection color modes */
 
 .esach-pdf-page {
   position: relative;
@@ -21,26 +21,38 @@
   filter: invert(0.88) hue-rotate(180deg) contrast(0.94);
 }
 
-/* PDF.js TextLayer overlay */
+/* PDF.js v6 TextLayer overlay */
 .esach-pdf-text-layer {
+  color-scheme: only light;
   position: absolute;
+  text-align: initial;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
+  opacity: 1;
   line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
   text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
   z-index: 2;
   user-select: text;
   -webkit-user-select: text;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
 }
 
-.esach-pdf-text-layer :is(span, br) {
+.esach-pdf-text-layer span,
+.esach-pdf-text-layer br {
   color: transparent;
   position: absolute;
   white-space: pre;
   cursor: text;
   transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .esach-pdf-text-layer ::selection {
