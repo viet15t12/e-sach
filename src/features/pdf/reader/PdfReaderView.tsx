@@ -95,6 +95,8 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
   latestProgressRef.current.rotation = rotation;
 
   const persistProgressNow = useCallback(() => {
+    // Chỉ lưu sau khi tài liệu đã mở và khôi phục xong vị trí (tránh StrictMode ghi đè trang 1 lúc mount)
+    if (!initialRestoredRef.current) return;
     const p = latestProgressRef.current;
     // Lưu ngay bản chụp đồng bộ vào store để chuyển tab qua lại giữ chính xác từng pixel
     usePdfStore.getState().saveTabSnapshot(docId, {
@@ -178,13 +180,12 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
     void openWithPassword();
   }, [openWithPassword]);
 
-  // Huỷ engine và lưu tiến độ khi đóng
+  // Huỷ engine và lưu tiến độ khi đóng (chỉ chạy khi engine đã thực sự được nạp)
   useEffect(() => {
+    if (!engine) return;
     return () => {
       persistProgressNow();
-      if (engine) {
-        void engine.destroy();
-      }
+      void engine.destroy();
     };
   }, [engine, persistProgressNow]);
 
