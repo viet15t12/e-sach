@@ -4,7 +4,21 @@
 // chế độ màu bảo vệ mắt (Sáng/Sepia/Tối), mở PDF có mật khẩu và tự động lưu tiến độ.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Lock, Search, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  ImagePlus,
+  Lock,
+  MessageSquarePlus,
+  Minus,
+  MousePointer2,
+  PenTool,
+  Search,
+  Square,
+  Type,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   PdfEngineAdapter,
@@ -13,10 +27,21 @@ import {
   type PdfOutlineItem,
   type PdfSearchMatch,
 } from "@/features/pdf/engine/pdfEngine";
-import { pdfApi, pdfDocUrl, type PdfDocument, type PdfViewMode } from "@/lib/pdfApi";
+import {
+  pdfApi,
+  pdfDocUrl,
+  type CreatePdfAnnotationInput,
+  type PdfAnnotation,
+  type PdfBookmark,
+  type PdfDocument,
+  type PdfViewMode,
+  type UpdatePdfAnnotationInput,
+} from "@/lib/pdfApi";
 import { usePdfStore } from "@/store/usePdfStore";
+import { PDF_ANNOTATION_COLORS, type PdfAnnotationTool } from "./annotationUtils";
 import { PdfPageCanvas } from "./PdfPageCanvas";
 import { PdfSidebar } from "./PdfSidebar";
+import { PdfSignatureModal } from "./PdfSignatureModal";
 import { PdfToolbar } from "./PdfToolbar";
 import "./pdfReader.css";
 
@@ -55,6 +80,15 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
   const [rotation, setRotation] = useState(0);
   const [colorMode, setColorMode] = useState<PdfColorMode>(loadColorMode);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // P3: Chú thích không phá huỷ & Bookmark trang
+  const [annotations, setAnnotations] = useState<PdfAnnotation[]>([]);
+  const [bookmarks, setBookmarks] = useState<PdfBookmark[]>([]);
+  const [annotateBarOpen, setAnnotateBarOpen] = useState(false);
+  const [activeTool, setActiveTool] = useState<PdfAnnotationTool>("select");
+  const [activeColor, setActiveColor] = useState<string>(PDF_ANNOTATION_COLORS[0].hex);
+  const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [pendingImageDataUrl, setPendingImageDataUrl] = useState<string | null>(null);
 
   // Lịch sử nhảy trang (Alt+← / Alt+→)
   const [history, setHistory] = useState<number[]>([1]);
@@ -161,8 +195,14 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
         setEngine(adapter);
         setLoading(false);
 
-        // Nạp mục lục ở nền không chặn hiển thị trang đầu
+        // Nạp mục lục, chú thích & bookmark ở nền không chặn hiển thị trang đầu
         void adapter.getOutline().then(setOutline).catch(() => {});
+        void Promise.all([pdfApi.listAnnotations(docId), pdfApi.listBookmarks(docId)])
+          .then(([anns, bms]) => {
+            setAnnotations(anns);
+            setBookmarks(bms);
+          })
+          .catch(() => {});
       } catch (err: unknown) {
         setLoading(false);
         if (err instanceof PdfPasswordError) {
@@ -513,6 +553,70 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
 
   const activeMatch = searchMatches[activeMatchIdx] ?? null;
 
+  // P3: CRUD chú thích & bookmark
+  const handleCreateAnnotation = useCallback(async (input: CreatePdfAnnotationInput) => {
+    try {
+      const created = await pdfApi.createAnnotation(input);
+      setAnnotations((prev) => [...prev, created]);
+      return created;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleUpdateAnnotation = useCallback(async (input: UpdatePdfAnnotationInput) => {
+    try {
+      const updated = await pdfApi.updateAnnotation(input);
+      setAnnotations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleDeleteAnnotation = useCallback(async (id: string) => {
+    try {
+      await pdfApi.deleteAnnotation(id);
+      setAnnotations((prev) => prev.filter((a) => a.id !== id));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const currentPageBookmark = useMemo(
+    () => bookmarks.find((b) => b.page === currentPage) ?? null,
+    [bookmarks, currentPage],
+  );
+
+  const handleToggleBookmark = useCallback(async () => {
+    if (currentPageBookmark) {
+      await pdfApi.deleteBookmark(currentPageBookmark.id).catch(() => {});
+      setBookmarks((prev) => prev.filter((b) => b.id !== currentPageBookmark.id));
+    } else {
+      try {
+        const created = await pdfApi.createBookmark(docId, currentPage, `Trang ${currentPage}`);
+        setBookmarks((prev) => [...prev, created].sort((a, b) => a.page - b.page));
+      } catch {
+        // ignore
+      }
+    }
+  }, [currentPageBookmark, docId, currentPage]);
+
+  const handleDeleteBookmark = useCallback(async (id: string) => {
+    await pdfApi.deleteBookmark(id).catch(() => {});
+    setBookmarks((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  // Nhóm chú thích theo số trang để render O(1) mỗi trang
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, PdfAnnotation[]>();
+    for (const a of annotations) {
+      const list = map.get(a.page);
+      if (list) list.push(a);
+      else map.set(a.page, [a]);
+    }
+    return map;
+  }, [annotations]);
+
   // Danh sách trang cần render (virtualization: chỉ ±2 trang quanh trang hiện tại)
   const pageNumbers = useMemo(
     () => (engine ? Array.from({ length: engine.numPages }, (_, i) => i + 1) : []),
@@ -538,6 +642,8 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
         colorMode={colorMode}
         sidebarOpen={sidebarOpen}
         searchOpen={searchOpen}
+        annotateBarOpen={annotateBarOpen}
+        isPageBookmarked={currentPageBookmark !== null}
         canGoBack={historyIdx > 0}
         canGoForward={historyIdx < history.length - 1}
         onClose={() => {
@@ -552,6 +658,13 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
             return next;
           });
         }}
+        onToggleAnnotateBar={() => {
+          setAnnotateBarOpen((v) => {
+            if (v) setActiveTool("select");
+            return !v;
+          });
+        }}
+        onToggleBookmark={() => void handleToggleBookmark()}
         onGoBack={goBackHistory}
         onGoForward={goForwardHistory}
         onGoToPage={(p) => navigateToPage(p)}
@@ -562,6 +675,69 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
         onRotate={() => setRotation((r) => (r + 90) % 360)}
         onColorModeChange={handleColorModeChange}
       />
+
+      {/* Thanh công cụ chú thích P3 (Highlight, Ghi chú, Text Box, Vẽ tay, Hình khối, Chữ ký) */}
+      {annotateBarOpen && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5 border-b border-border bg-card/95 px-3 py-1.5 text-xs">
+          {(
+            [
+              { id: "select", label: "Chọn / Highlight", icon: MousePointer2 },
+              { id: "note", label: "Ghi chú", icon: MessageSquarePlus },
+              { id: "textbox", label: "Text Box", icon: Type },
+              { id: "ink", label: "Vẽ tay", icon: PenTool },
+              { id: "rect", label: "Khung", icon: Square },
+              { id: "arrow", label: "Mũi tên", icon: ArrowUpRight },
+              { id: "line", label: "Đường thẳng", icon: Minus },
+            ] as { id: PdfAnnotationTool; label: string; icon: typeof MousePointer2 }[]
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTool(id)}
+              className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors ${
+                activeTool === id
+                  ? "bg-secondary font-medium text-secondary-foreground shadow-xs"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={() => setSignatureModalOpen(true)}
+            className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors ${
+              activeTool === "image"
+                ? "bg-secondary font-medium text-secondary-foreground shadow-xs"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
+            }`}
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span>{pendingImageDataUrl ? "Bấm lên trang để dán…" : "Chữ ký / Ảnh"}</span>
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-border" />
+
+          <div className="flex items-center gap-1">
+            {PDF_ANNOTATION_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                title={c.label}
+                onClick={() => setActiveColor(c.hex)}
+                style={{ backgroundColor: c.hex }}
+                className={`h-4 w-4 rounded-full border transition-transform ${
+                  activeColor === c.hex
+                    ? "scale-125 border-foreground ring-1 ring-ring"
+                    : "border-black/25 hover:scale-110"
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Thanh tìm kiếm Ctrl+F */}
       {searchOpen && (
@@ -636,9 +812,13 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
           <PdfSidebar
             engine={engine}
             outline={outline}
+            annotations={annotations}
+            bookmarks={bookmarks}
             currentPage={currentPage}
             rotation={rotation}
             onJumpToPage={(p) => navigateToPage(p)}
+            onDeleteAnnotation={handleDeleteAnnotation}
+            onDeleteBookmark={handleDeleteBookmark}
           />
         )}
 
@@ -701,6 +881,7 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
               <div className="flex min-h-full items-start justify-center">
                 <PdfPageCanvas
                   key={currentPage}
+                  docId={docId}
                   engine={engine}
                   pageNumber={currentPage}
                   scale={zoom}
@@ -710,6 +891,17 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                   activeMatchIndexInPage={
                     activeMatch?.page === currentPage ? activeMatch.matchIndexInPage : null
                   }
+                  annotations={annotationsByPage.get(currentPage) ?? []}
+                  activeTool={activeTool}
+                  activeColor={activeColor}
+                  pendingImageDataUrl={pendingImageDataUrl}
+                  onCreateAnnotation={handleCreateAnnotation}
+                  onUpdateAnnotation={handleUpdateAnnotation}
+                  onDeleteAnnotation={handleDeleteAnnotation}
+                  onConsumePendingImage={() => {
+                    setPendingImageDataUrl(null);
+                    setActiveTool("select");
+                  }}
                 />
               </div>
             ) : viewMode === "double" ? (
@@ -720,6 +912,7 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                   return (
                     <div key={leftPage} className="flex items-start justify-center gap-4">
                       <PdfPageCanvas
+                        docId={docId}
                         engine={engine}
                         pageNumber={leftPage}
                         scale={zoom}
@@ -729,9 +922,21 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                         activeMatchIndexInPage={
                           activeMatch?.page === leftPage ? activeMatch.matchIndexInPage : null
                         }
+                        annotations={annotationsByPage.get(leftPage) ?? []}
+                        activeTool={activeTool}
+                        activeColor={activeColor}
+                        pendingImageDataUrl={pendingImageDataUrl}
+                        onCreateAnnotation={handleCreateAnnotation}
+                        onUpdateAnnotation={handleUpdateAnnotation}
+                        onDeleteAnnotation={handleDeleteAnnotation}
+                        onConsumePendingImage={() => {
+                          setPendingImageDataUrl(null);
+                          setActiveTool("select");
+                        }}
                       />
                       {rightPage !== null && (
                         <PdfPageCanvas
+                          docId={docId}
                           engine={engine}
                           pageNumber={rightPage}
                           scale={zoom}
@@ -741,6 +946,17 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                           activeMatchIndexInPage={
                             activeMatch?.page === rightPage ? activeMatch.matchIndexInPage : null
                           }
+                          annotations={annotationsByPage.get(rightPage) ?? []}
+                          activeTool={activeTool}
+                          activeColor={activeColor}
+                          pendingImageDataUrl={pendingImageDataUrl}
+                          onCreateAnnotation={handleCreateAnnotation}
+                          onUpdateAnnotation={handleUpdateAnnotation}
+                          onDeleteAnnotation={handleDeleteAnnotation}
+                          onConsumePendingImage={() => {
+                            setPendingImageDataUrl(null);
+                            setActiveTool("select");
+                          }}
                         />
                       )}
                     </div>
@@ -752,6 +968,7 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                 {pageNumbers.map((p) => (
                   <PdfPageCanvas
                     key={p}
+                    docId={docId}
                     engine={engine}
                     pageNumber={p}
                     scale={zoom}
@@ -761,6 +978,17 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
                     activeMatchIndexInPage={
                       activeMatch?.page === p ? activeMatch.matchIndexInPage : null
                     }
+                    annotations={annotationsByPage.get(p) ?? []}
+                    activeTool={activeTool}
+                    activeColor={activeColor}
+                    pendingImageDataUrl={pendingImageDataUrl}
+                    onCreateAnnotation={handleCreateAnnotation}
+                    onUpdateAnnotation={handleUpdateAnnotation}
+                    onDeleteAnnotation={handleDeleteAnnotation}
+                    onConsumePendingImage={() => {
+                      setPendingImageDataUrl(null);
+                      setActiveTool("select");
+                    }}
                   />
                 ))}
               </div>
@@ -768,6 +996,17 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
           )}
         </div>
       </div>
+
+      {signatureModalOpen && (
+        <PdfSignatureModal
+          onSelectDataUrl={(url) => {
+            setPendingImageDataUrl(url);
+            setActiveTool("image");
+            setSignatureModalOpen(false);
+          }}
+          onClose={() => setSignatureModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

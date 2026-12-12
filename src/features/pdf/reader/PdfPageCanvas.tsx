@@ -5,8 +5,16 @@ import { useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { RenderTask } from "pdfjs-dist";
 import { type PdfEngineAdapter, type PdfPageSize } from "@/features/pdf/engine/pdfEngine";
+import {
+  type CreatePdfAnnotationInput,
+  type PdfAnnotation,
+  type UpdatePdfAnnotationInput,
+} from "@/lib/pdfApi";
+import { PdfAnnotationLayer } from "./PdfAnnotationLayer";
+import { type PdfAnnotationTool } from "./annotationUtils";
 
 interface PdfPageCanvasProps {
+  docId: string;
   engine: PdfEngineAdapter;
   pageNumber: number;
   scale: number;
@@ -14,6 +22,14 @@ interface PdfPageCanvasProps {
   shouldRender: boolean;
   searchQuery?: string;
   activeMatchIndexInPage?: number | null;
+  annotations?: PdfAnnotation[];
+  activeTool?: PdfAnnotationTool;
+  activeColor?: string;
+  pendingImageDataUrl?: string | null;
+  onCreateAnnotation?: (input: CreatePdfAnnotationInput) => Promise<PdfAnnotation | null>;
+  onUpdateAnnotation?: (input: UpdatePdfAnnotationInput) => Promise<void>;
+  onDeleteAnnotation?: (id: string) => Promise<void>;
+  onConsumePendingImage?: () => void;
 }
 
 /** Bôi sáng các đoạn khớp từ khoá tìm kiếm bên trong TextLayer mà không phá vỡ toạ độ span. */
@@ -69,6 +85,7 @@ function applySearchHighlights(
 }
 
 export function PdfPageCanvas({
+  docId,
   engine,
   pageNumber,
   scale,
@@ -76,7 +93,16 @@ export function PdfPageCanvas({
   shouldRender,
   searchQuery = "",
   activeMatchIndexInPage = null,
+  annotations = [],
+  activeTool = "select",
+  activeColor = "#FDE047",
+  pendingImageDataUrl = null,
+  onCreateAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onConsumePendingImage,
 }: PdfPageCanvasProps) {
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [baseSize, setBaseSize] = useState<PdfPageSize>(() => engine.getDefaultPageSize());
@@ -227,6 +253,7 @@ export function PdfPageCanvas({
 
   return (
     <div
+      ref={pageContainerRef}
       data-pdf-page={pageNumber}
       className="esach-pdf-page relative shrink-0 overflow-hidden select-none bg-white shadow-md"
       style={{ width: cssWidth, height: cssHeight }}
@@ -241,6 +268,22 @@ export function PdfPageCanvas({
         ref={textLayerRef}
         className="esach-pdf-text-layer absolute inset-0 z-10 overflow-clip select-text leading-none text-transparent"
       />
+      {shouldRender && onCreateAnnotation && onUpdateAnnotation && onDeleteAnnotation && (
+        <PdfAnnotationLayer
+          docId={docId}
+          pageNumber={pageNumber}
+          scale={scale}
+          pageContainerRef={pageContainerRef}
+          annotations={annotations}
+          activeTool={activeTool}
+          activeColor={activeColor}
+          pendingImageDataUrl={pendingImageDataUrl}
+          onCreateAnnotation={onCreateAnnotation}
+          onUpdateAnnotation={onUpdateAnnotation}
+          onDeleteAnnotation={onDeleteAnnotation}
+          onConsumePendingImage={onConsumePendingImage}
+        />
+      )}
     </div>
   );
 }

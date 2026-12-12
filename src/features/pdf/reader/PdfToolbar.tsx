@@ -5,11 +5,13 @@
 import { useEffect, useState } from "react";
 import {
   ArrowLeft,
+  Bookmark,
   BookOpen,
   ChevronLeft,
   ChevronRight,
   Columns2,
   FileText,
+  Highlighter,
   History,
   Maximize2,
   Minimize2,
@@ -36,11 +38,15 @@ interface PdfToolbarProps {
   colorMode: PdfColorMode;
   sidebarOpen: boolean;
   searchOpen: boolean;
+  annotateBarOpen: boolean;
+  isPageBookmarked: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
   onClose: () => void;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
+  onToggleAnnotateBar: () => void;
+  onToggleBookmark: () => void;
   onGoBack: () => void;
   onGoForward: () => void;
   onGoToPage: (page: number) => void;
@@ -61,11 +67,15 @@ export function PdfToolbar({
   colorMode,
   sidebarOpen,
   searchOpen,
+  annotateBarOpen,
+  isPageBookmarked,
   canGoBack,
   canGoForward,
   onClose,
   onToggleSidebar,
   onToggleSearch,
+  onToggleAnnotateBar,
+  onToggleBookmark,
   onGoBack,
   onGoForward,
   onGoToPage,
@@ -309,6 +319,28 @@ export function PdfToolbar({
         </Button>
 
         <Button
+          variant={annotateBarOpen ? "secondary" : "ghost"}
+          size="icon"
+          className="h-8 w-8"
+          onClick={onToggleAnnotateBar}
+          title="Công cụ chú thích (Highlight, Ghi chú, Text Box, Vẽ tay, Hình khối, Chữ ký)"
+        >
+          <Highlighter className="h-4 w-4" />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={onToggleBookmark}
+          title={isPageBookmarked ? "Bỏ đánh dấu trang này" : "Đánh dấu trang này (Bookmark)"}
+        >
+          <Bookmark
+            className={`h-4 w-4 ${isPageBookmarked ? "fill-amber-500 text-amber-500" : ""}`}
+          />
+        </Button>
+
+        <Button
           variant={searchOpen ? "secondary" : "ghost"}
           size="icon"
           className="h-8 w-8"
@@ -321,3 +353,4 @@ export function PdfToolbar({
     </header>
   );
 }
+
