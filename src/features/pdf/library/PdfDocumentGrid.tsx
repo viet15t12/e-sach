@@ -55,6 +55,7 @@ interface PdfDocumentGridProps {
   loading: boolean;
   onSelectSpecialView: (view: Exclude<PdfNavView, "folder">) => void;
   onOpenFolder: (id: string) => void;
+  onOpenDocument: (id: string) => void;
   onMoveDocument: (docId: string, folderId: string | null) => Promise<void>;
   onMoveFolder: (folderId: string, parentId: string | null) => Promise<void>;
   onRenameDocument: (id: string, title: string) => Promise<void>;
@@ -74,6 +75,7 @@ export function PdfDocumentGrid({
   loading,
   onSelectSpecialView,
   onOpenFolder,
+  onOpenDocument,
   onMoveDocument,
   onMoveFolder,
   onRenameDocument,
@@ -256,14 +258,24 @@ export function PdfDocumentGrid({
                 }}
                 className="group relative flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-all hover:border-primary/40 hover:shadow-sm"
               >
-                {/* Biểu tượng SVG nhẹ cho file PDF */}
-                <div className="relative h-32 w-full overflow-hidden border-b border-border/60">
+                {/* Biểu tượng SVG nhẹ cho file PDF — bấm để mở trình đọc */}
+                <div
+                  onClick={() => {
+                    if (d.fileExists) onOpenDocument(d.id);
+                  }}
+                  className={`relative h-32 w-full overflow-hidden border-b border-border/60 ${
+                    d.fileExists ? "cursor-pointer" : ""
+                  }`}
+                >
                   <PdfCardVisual doc={d} />
 
                   {/* Nút Yêu thích góc trên phải */}
                   <button
                     type="button"
-                    onClick={() => void onToggleFavorite(d.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onToggleFavorite(d.id);
+                    }}
                     title={d.isFavorite ? "Bỏ yêu thích" : "Đánh dấu yêu thích"}
                     className={`absolute right-1.5 top-1.5 rounded-full p-1.5 backdrop-blur-xs transition-all ${
                       d.isFavorite
@@ -334,7 +346,12 @@ export function PdfDocumentGrid({
                   ) : (
                     <h3
                       title={d.title}
-                      className="line-clamp-2 text-xs font-semibold leading-snug text-foreground"
+                      onClick={() => {
+                        if (d.fileExists) onOpenDocument(d.id);
+                      }}
+                      className={`line-clamp-2 text-xs font-semibold leading-snug text-foreground ${
+                        d.fileExists ? "cursor-pointer hover:text-primary" : ""
+                      }`}
                     >
                       {d.title}
                     </h3>
@@ -528,7 +545,14 @@ export function PdfDocumentGrid({
                         </form>
                       ) : (
                         <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <span className="truncate font-medium">{d.title}</span>
+                          <button
+                            type="button"
+                            disabled={!d.fileExists}
+                            onClick={() => onOpenDocument(d.id)}
+                            className="truncate text-left font-medium hover:text-primary hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-60"
+                          >
+                            {d.title}
+                          </button>
                           {d.storageMode === "link" && (
                             <Link2
                               className="h-3.5 w-3.5 shrink-0 text-muted-foreground"

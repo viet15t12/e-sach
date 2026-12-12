@@ -34,6 +34,7 @@ function savePref(key: string, value: string) {
 interface PdfStoreState {
   folders: PdfFolder[];
   documents: PdfDocument[];
+  activeDocId: string | null;
   activeView: PdfNavView;
   activeFolderId: string | null;
   query: string;
@@ -47,6 +48,8 @@ interface PdfStoreState {
   error: string | null;
 
   refresh: () => Promise<void>;
+  openDocument: (id: string) => void;
+  closeDocument: () => Promise<void>;
   setSpecialView: (view: Exclude<PdfNavView, "folder">) => void;
   setActiveFolder: (id: string | null) => void;
   setQuery: (q: string) => void;
@@ -78,6 +81,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const usePdfStore = create<PdfStoreState>((set, get) => ({
   folders: [],
   documents: [],
+  activeDocId: null,
   activeView: "all",
   activeFolderId: null,
   query: "",
@@ -101,6 +105,15 @@ export const usePdfStore = create<PdfStoreState>((set, get) => ({
     } catch (e) {
       set({ loading: false, error: msg(e) });
     }
+  },
+
+  openDocument(id) {
+    set({ activeDocId: id });
+  },
+
+  async closeDocument() {
+    set({ activeDocId: null });
+    await get().refresh();
   },
 
   setSpecialView(view) {

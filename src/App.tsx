@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { LibraryView } from "@/features/library/LibraryView";
 import { NotesView } from "@/features/notes/NotesView";
 import PdfWorkspace from "@/features/pdf/PdfWorkspace";
+import { PdfReaderView } from "@/features/pdf/reader/PdfReaderView";
 import { ReaderView } from "@/features/reader/ReaderView";
 import { SettingsView } from "@/features/settings/SettingsView";
 import {
@@ -12,6 +13,7 @@ import {
   type NavSection,
   type ThemeMode,
 } from "@/store/useAppStore";
+import { usePdfStore } from "@/store/usePdfStore";
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Library }[] = [
   { id: "library", label: "Thư viện", icon: Library },
@@ -23,6 +25,8 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Library }[] = [
 export default function App() {
   const activeSection = useAppStore((s) => s.activeSection);
   const activeBookId = useAppStore((s) => s.activeBookId);
+  const activePdfDocId = usePdfStore((s) => s.activeDocId);
+  const closePdfDocument = usePdfStore((s) => s.closeDocument);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -50,6 +54,10 @@ export default function App() {
 
   if (activeBookId) {
     return <ReaderView bookId={activeBookId} />;
+  }
+
+  if (activePdfDocId) {
+    return <PdfReaderView docId={activePdfDocId} onClose={() => void closePdfDocument()} />;
   }
 
   return (

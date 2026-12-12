@@ -268,6 +268,7 @@ export default function PdfWorkspace() {
           loading={s.loading}
           onSelectSpecialView={(view) => s.setSpecialView(view)}
           onOpenFolder={openFolder}
+          onOpenDocument={(id) => s.openDocument(id)}
           onMoveDocument={(docId, folderId) => s.moveDocument(docId, folderId)}
           onMoveFolder={(folderId, parentId) => s.moveFolder(folderId, parentId)}
           onRenameDocument={(id, title) => s.renameDocument(id, title)}
