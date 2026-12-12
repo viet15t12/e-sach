@@ -15,11 +15,13 @@ export interface PdfDocument {
   fileSize: number;
   storageMode: PdfStorageMode;
   filePath: string;
+  fileExists: boolean;
   thumbPath: string | null;
   isFavorite: boolean;
   status: "unread" | "reading" | "finished";
   addedAt: number;
   lastOpenedAt: number | null;
+  progressPage: number | null;
 }
 
 export interface PdfProgress {
@@ -48,34 +50,79 @@ export interface ImportReport {
   failed: { path: string; error: string }[];
 }
 
-/** URL để pdf.js tải file theo byte range qua custom protocol `esach-pdf`.
- *  Tauri tự chọn dạng đúng theo nền tảng:
- *  Linux/macOS `esach-pdf://localhost/doc/<id>`, Windows `http://esach-pdf.localhost/doc/<id>`. */
+export interface RangeProbe {
+  ok: boolean;
+  url: string;
+  total: number;
+  headStatus: number;
+  tailStatus: number;
+  outOfRangeStatus: number;
+  acceptRanges: string | null;
+  contentRange: string | null;
+  magic: string;
+}
+
+/** URL để pdf.js tải file theo byte range qua custom protocol `esach-pdf`. */
 export function pdfDocUrl(docId: string): string {
   return convertFileSrc(`doc/${docId}`, "esach-pdf");
 }
 
+/** URL ảnh thumbnail trang 1 đã cache trong `pdf_thumbs/`. */
+export function pdfThumbUrl(docId: string): string {
+  return convertFileSrc(`thumb/${docId}`, "esach-pdf");
+}
+
 export const pdfApi = {
   importFiles: (paths: string[], folderId?: string | null, mode?: PdfStorageMode) =>
-    invoke<ImportReport>("pdf_import_files", { paths, folderId: folderId ?? null, mode: mode ?? null }),
+    invoke<ImportReport>("pdf_import_files", {
+      paths,
+      folderId: folderId ?? null,
+      mode: mode ?? null,
+    }),
 
   listDocuments: (folderId?: string | null, query?: string) =>
-    invoke<PdfDocument[]>("pdf_list_documents", { folderId: folderId ?? null, query: query ?? null }),
+    invoke<PdfDocument[]>("pdf_list_documents", {
+      folderId: folderId ?? null,
+      query: query ?? null,
+    }),
 
   getDocument: (id: string) => invoke<PdfDocumentDetail>("pdf_get_document", { id }),
 
   saveProgress: (progress: PdfProgress) => invoke<void>("pdf_save_progress", { progress }),
+
+  renameDocument: (id: string, title: string) =>
+    invoke<PdfDocument>("pdf_rename_document", { id, title }),
+
+  moveDocument: (id: string, folderId: string | null) =>
+    invoke<PdfDocument>("pdf_move_document", { id, folderId }),
+
+  toggleFavorite: (id: string) => invoke<boolean>("pdf_toggle_favorite", { id }),
+
+  deleteDocument: (id: string) => invoke<void>("pdf_delete_document", { id }),
+
+  relinkDocument: (id: string, newPath: string) =>
+    invoke<PdfDocument>("pdf_relink_document", { id, newPath }),
+
+  saveThumbnail: (id: string, bytes: Uint8Array) =>
+    invoke<string>("pdf_save_thumbnail", { id, bytes: Array.from(bytes) }),
 
   listFolders: () => invoke<PdfFolder[]>("pdf_list_folders"),
 
   createFolder: (name: string, parentId?: string | null) =>
     invoke<PdfFolder>("pdf_create_folder", { name, parentId: parentId ?? null }),
 
+  renameFolder: (id: string, name: string) =>
+    invoke<PdfFolder>("pdf_rename_folder", { id, name }),
+
+  moveFolder: (id: string, parentId: string | null) =>
+    invoke<PdfFolder>("pdf_move_folder", { id, parentId }),
+
+  deleteFolder: (id: string) => invoke<void>("pdf_delete_folder", { id }),
+
   onImportProgress: (cb: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number }>("pdf://import-progress", (e) => cb(e.payload)),
 
-  /** Kiểm tra protocol Range hoạt động đúng trên nền tảng hiện tại (rủi ro số 1 của P0):
-   *  đầu file -> 206, hậu tố `bytes=-N` (nơi chứa xref) -> 206, vượt file -> 416. */
+  /** Kiểm tra protocol Range hoạt động đúng trên nền tảng hiện tại. */
   async probeRange(docId: string): Promise<RangeProbe> {
     const url = pdfDocUrl(docId);
     const head = await fetch(url, { headers: { Range: "bytes=0-1023" } });
@@ -108,15 +155,3 @@ export const pdfApi = {
     };
   },
 };
-
-export interface RangeProbe {
-  ok: boolean;
-  url: string;
-  total: number;
-  headStatus: number;
-  tailStatus: number;
-  outOfRangeStatus: number;
-  acceptRanges: string | null;
-  contentRange: string | null;
-  magic: string;
-}
