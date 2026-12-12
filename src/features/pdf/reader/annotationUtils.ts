@@ -5,6 +5,7 @@ export type PdfAnnotationTool =
   | "note"
   | "textbox"
   | "ink"
+  | "eraser"
   | "rect"
   | "arrow"
   | "line"
@@ -129,3 +130,4 @@ export function pointsToSvgPath(points: NormPoint[]): string {
 export function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
+

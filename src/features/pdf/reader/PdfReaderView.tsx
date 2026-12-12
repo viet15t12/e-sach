@@ -9,15 +9,18 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronUp,
+  Eraser,
   ImagePlus,
   Lock,
   MessageSquarePlus,
   Minus,
   MousePointer2,
   PenTool,
+  Redo2,
   Search,
   Square,
   Type,
+  Undo2,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -91,6 +94,16 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
   const [activeColor, setActiveColor] = useState<string>(PDF_ANNOTATION_COLORS[0].hex);
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
   const [pendingImageDataUrl, setPendingImageDataUrl] = useState<string | null>(null);
+
+  // Undo / Redo (Ctrl+Z / Ctrl+Y) cho các thao tác chú thích (tối đa 50 bước)
+  type AnnHistoryEntry =
+    | { op: "create"; ann: PdfAnnotation }
+    | { op: "delete"; ann: PdfAnnotation }
+    | { op: "update"; before: PdfAnnotation; after: PdfAnnotation };
+  const [undoStack, setUndoStack] = useState<AnnHistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<AnnHistoryEntry[]>([]);
+  const annotationsRef = useRef<PdfAnnotation[]>([]);
+  annotationsRef.current = annotations;
 
   // P4: Quản lý trang (lopdf) & Xuất PDF nhúng chú thích (pdf-lib)
   const [organizerOpen, setOrganizerOpen] = useState(false);
@@ -560,34 +573,158 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
 
   const activeMatch = searchMatches[activeMatchIdx] ?? null;
 
-  // P3: CRUD chú thích & bookmark
-  const handleCreateAnnotation = useCallback(async (input: CreatePdfAnnotationInput) => {
-    try {
-      const created = await pdfApi.createAnnotation(input);
-      setAnnotations((prev) => [...prev, created]);
-      return created;
-    } catch {
-      return null;
-    }
+  // P3: CRUD chú thích & bookmark (có ghi lịch sử Undo/Redo)
+  const pushUndo = useCallback((entry: AnnHistoryEntry) => {
+    setUndoStack((prev) => [...prev.slice(-49), entry]);
+    setRedoStack([]);
   }, []);
 
-  const handleUpdateAnnotation = useCallback(async (input: UpdatePdfAnnotationInput) => {
+  const handleCreateAnnotation = useCallback(
+    async (input: CreatePdfAnnotationInput) => {
+      try {
+        const created = await pdfApi.createAnnotation(input);
+        setAnnotations((prev) => [...prev, created]);
+        pushUndo({ op: "create", ann: created });
+        return created;
+      } catch {
+        return null;
+      }
+    },
+    [pushUndo],
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    async (input: UpdatePdfAnnotationInput) => {
+      const before = annotationsRef.current.find((a) => a.id === input.id);
+      try {
+        const updated = await pdfApi.updateAnnotation(input);
+        setAnnotations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        if (before) {
+          pushUndo({ op: "update", before, after: updated });
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [pushUndo],
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    async (id: string) => {
+      const target = annotationsRef.current.find((a) => a.id === id);
+      try {
+        await pdfApi.deleteAnnotation(id);
+        setAnnotations((prev) => prev.filter((a) => a.id !== id));
+        if (target) {
+          pushUndo({ op: "delete", ann: target });
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [pushUndo],
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (undoStack.length === 0) return;
+    const entry = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+
     try {
-      const updated = await pdfApi.updateAnnotation(input);
-      setAnnotations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      if (entry.op === "create") {
+        await pdfApi.deleteAnnotation(entry.ann.id);
+        setAnnotations((prev) => prev.filter((a) => a.id !== entry.ann.id));
+        setRedoStack((prev) => [...prev, entry]);
+      } else if (entry.op === "delete") {
+        const recreated = await pdfApi.createAnnotation({
+          docId: entry.ann.docId,
+          page: entry.ann.page,
+          type: entry.ann.type,
+          color: entry.ann.color,
+          opacity: entry.ann.opacity,
+          payloadJson: entry.ann.payloadJson,
+          quote: entry.ann.quote,
+          bodyMd: entry.ann.bodyMd,
+        });
+        setAnnotations((prev) => [...prev, recreated]);
+        setRedoStack((prev) => [...prev, { op: "delete", ann: recreated }]);
+      } else if (entry.op === "update") {
+        const restored = await pdfApi.updateAnnotation({
+          id: entry.before.id,
+          color: entry.before.color,
+          opacity: entry.before.opacity,
+          payloadJson: entry.before.payloadJson,
+          bodyMd: entry.before.bodyMd,
+        });
+        setAnnotations((prev) => prev.map((a) => (a.id === restored.id ? restored : a)));
+        setRedoStack((prev) => [...prev, entry]);
+      }
     } catch {
       // ignore
     }
-  }, []);
+  }, [undoStack]);
 
-  const handleDeleteAnnotation = useCallback(async (id: string) => {
+  const handleRedo = useCallback(async () => {
+    if (redoStack.length === 0) return;
+    const entry = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+
     try {
-      await pdfApi.deleteAnnotation(id);
-      setAnnotations((prev) => prev.filter((a) => a.id !== id));
+      if (entry.op === "create") {
+        const recreated = await pdfApi.createAnnotation({
+          docId: entry.ann.docId,
+          page: entry.ann.page,
+          type: entry.ann.type,
+          color: entry.ann.color,
+          opacity: entry.ann.opacity,
+          payloadJson: entry.ann.payloadJson,
+          quote: entry.ann.quote,
+          bodyMd: entry.ann.bodyMd,
+        });
+        setAnnotations((prev) => [...prev, recreated]);
+        setUndoStack((prev) => [...prev, { op: "create", ann: recreated }]);
+      } else if (entry.op === "delete") {
+        await pdfApi.deleteAnnotation(entry.ann.id);
+        setAnnotations((prev) => prev.filter((a) => a.id !== entry.ann.id));
+        setUndoStack((prev) => [...prev, entry]);
+      } else if (entry.op === "update") {
+        const reapplied = await pdfApi.updateAnnotation({
+          id: entry.after.id,
+          color: entry.after.color,
+          opacity: entry.after.opacity,
+          payloadJson: entry.after.payloadJson,
+          bodyMd: entry.after.bodyMd,
+        });
+        setAnnotations((prev) => prev.map((a) => (a.id === reapplied.id ? reapplied : a)));
+        setUndoStack((prev) => [...prev, entry]);
+      }
     } catch {
       // ignore
     }
-  }, []);
+  }, [redoStack]);
+
+  // Phím tắt Ctrl+Z (Hoàn tác) và Ctrl+Y / Ctrl+Shift+Z (Làm lại)
+  useEffect(() => {
+    const onUndoRedoKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
+      if (isInput) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        void handleUndo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))
+      ) {
+        e.preventDefault();
+        void handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onUndoRedoKey);
+    return () => window.removeEventListener("keydown", onUndoRedoKey);
+  }, [handleUndo, handleRedo]);
 
   const currentPageBookmark = useMemo(
     () => bookmarks.find((b) => b.page === currentPage) ?? null,
@@ -716,6 +853,7 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
               { id: "note", label: "Ghi chú", icon: MessageSquarePlus },
               { id: "textbox", label: "Text Box", icon: Type },
               { id: "ink", label: "Vẽ tay", icon: PenTool },
+              { id: "eraser", label: "Tẩy nét", icon: Eraser },
               { id: "rect", label: "Khung", icon: Square },
               { id: "arrow", label: "Mũi tên", icon: ArrowUpRight },
               { id: "line", label: "Đường thẳng", icon: Minus },
@@ -748,6 +886,30 @@ export function PdfReaderView({ docId, onClose }: PdfReaderViewProps) {
             <ImagePlus className="h-3.5 w-3.5" />
             <span>{pendingImageDataUrl ? "Bấm lên trang để dán…" : "Chữ ký / Ảnh"}</span>
           </button>
+
+          <div className="mx-1 h-4 w-px bg-border" />
+
+          {/* Hoàn tác (Ctrl+Z) & Làm lại (Ctrl+Y) */}
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={() => void handleUndo()}
+              title="Hoàn tác (Ctrl+Z)"
+              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.length === 0}
+              onClick={() => void handleRedo()}
+              title="Làm lại (Ctrl+Y)"
+              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
           <div className="mx-1 h-4 w-px bg-border" />
 

@@ -38,6 +38,50 @@ import {
 // (tránh lỗi mất con trỏ của `cursor-crosshair`/`cursor-copy` trên một số theme Wayland/WebKitGTK).
 const CROSSHAIR_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 2v20M2 12h20' stroke='%23ffffff' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M12 2v20M2 12h20' stroke='%23111827' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, default`;
 const PEN_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M3 21l3.5-1L19 7.5 16.5 5 4 17.5 3 21z' fill='%23111827' stroke='%23ffffff' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") 3 21, default`;
+const ERASER_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8' fill='%23ffffff' fill-opacity='0.85' stroke='%23dc2626' stroke-width='2'/%3E%3C/svg%3E") 12 12, default`;
+
+function distPointToSeg(px: number, py: number, x1: number, y1: number, x2: number, y2: number) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function hitsEraser(ann: PdfAnnotation, pt: NormPoint, radius = 0.022): boolean {
+  if (ann.type === "ink") {
+    const p = safeParsePayload<InkPayload>(ann.payloadJson);
+    if (!p?.points?.length) return false;
+    if (p.points.length === 1) {
+      return Math.hypot(pt.x - p.points[0].x, pt.y - p.points[0].y) <= radius;
+    }
+    for (let i = 1; i < p.points.length; i++) {
+      const a = p.points[i - 1];
+      const b = p.points[i];
+      if (distPointToSeg(pt.x, pt.y, a.x, a.y, b.x, b.y) <= radius) return true;
+    }
+    return false;
+  }
+  if (ann.type === "shape") {
+    const s = safeParsePayload<ShapePayload>(ann.payloadJson);
+    if (!s) return false;
+    if (s.kind === "rect") {
+      const minX = Math.min(s.x1, s.x2);
+      const maxX = Math.max(s.x1, s.x2);
+      const minY = Math.min(s.y1, s.y2);
+      const maxY = Math.max(s.y1, s.y2);
+      return (
+        distPointToSeg(pt.x, pt.y, minX, minY, maxX, minY) <= radius ||
+        distPointToSeg(pt.x, pt.y, maxX, minY, maxX, maxY) <= radius ||
+        distPointToSeg(pt.x, pt.y, maxX, maxY, minX, maxY) <= radius ||
+        distPointToSeg(pt.x, pt.y, minX, maxY, minX, minY) <= radius
+      );
+    }
+    return distPointToSeg(pt.x, pt.y, s.x1, s.y1, s.x2, s.y2) <= radius;
+  }
+  return false;
+}
 
 interface PdfAnnotationLayerProps {
   docId: string;
@@ -80,10 +124,21 @@ export function PdfAnnotationLayer({
   const [selectionPopup, setSelectionPopup] = useState<PendingSelection | null>(null);
   const [selStyle, setSelStyle] = useState<"highlight" | "underline" | "strikeout">("highlight");
 
-  // Trạng thái vẽ tay / kéo hình khối trực tiếp
+  // Trạng thái vẽ tay / tẩy / kéo hình khối trực tiếp
   const [liveInk, setLiveInk] = useState<NormPoint[] | null>(null);
   const [liveShape, setLiveShape] = useState<ShapePayload | null>(null);
   const drawingRef = useRef(false);
+  const erasedIdsRef = useRef<Set<string>>(new Set());
+
+  function eraseAtPoint(pt: NormPoint) {
+    for (const ann of annotations) {
+      if (erasedIdsRef.current.has(ann.id)) continue;
+      if (hitsEraser(ann, pt)) {
+        erasedIdsRef.current.add(ann.id);
+        void onDeleteAnnotation(ann.id);
+      }
+    }
+  }
 
   // Kéo di chuyển ảnh/chữ ký
   const [dragImg, setDragImg] = useState<{
@@ -259,6 +314,15 @@ export function PdfAnnotationLayer({
       return;
     }
 
+    if (activeTool === "eraser") {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      drawingRef.current = true;
+      erasedIdsRef.current.clear();
+      eraseAtPoint(pt);
+      return;
+    }
+
     if (activeTool === "ink") {
       e.preventDefault();
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -305,6 +369,11 @@ export function PdfAnnotationLayer({
     const pt = getNormPoint(e);
     if (!pt) return;
 
+    if (activeTool === "eraser") {
+      eraseAtPoint(pt);
+      return;
+    }
+
     if (activeTool === "ink") {
       setLiveInk((prev) => (prev ? [...prev, pt] : [pt]));
     } else if (liveShape) {
@@ -331,6 +400,11 @@ export function PdfAnnotationLayer({
 
     if (!drawingRef.current) return;
     drawingRef.current = false;
+
+    if (activeTool === "eraser") {
+      erasedIdsRef.current.clear();
+      return;
+    }
 
     if (activeTool === "ink" && liveInk && liveInk.length >= 2) {
       const simplified = rdpSimplify(liveInk, 0.0022);
@@ -428,9 +502,11 @@ export function PdfAnnotationLayer({
       ? undefined
       : activeTool === "ink"
         ? PEN_CURSOR
-        : activeTool === "rect" || activeTool === "arrow" || activeTool === "line"
-          ? CROSSHAIR_CURSOR
-          : "pointer";
+        : activeTool === "eraser"
+          ? ERASER_CURSOR
+          : activeTool === "rect" || activeTool === "arrow" || activeTool === "line"
+            ? CROSSHAIR_CURSOR
+            : "pointer";
 
   return (
     <div
