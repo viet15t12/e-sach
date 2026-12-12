@@ -4,6 +4,57 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type PdfStorageMode = "vault" | "link";
 export type PdfViewMode = "continuous" | "single" | "double";
+export type PdfAnnotationType =
+  | "highlight"
+  | "underline"
+  | "strikeout"
+  | "note"
+  | "textbox"
+  | "ink"
+  | "shape"
+  | "image";
+
+export interface PdfAnnotation {
+  id: string;
+  docId: string;
+  page: number;
+  type: PdfAnnotationType;
+  color: string;
+  opacity: number;
+  payloadJson: string;
+  quote: string | null;
+  bodyMd: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreatePdfAnnotationInput {
+  docId: string;
+  page: number;
+  type: PdfAnnotationType;
+  color?: string;
+  opacity?: number;
+  payloadJson: string;
+  quote?: string | null;
+  bodyMd?: string;
+}
+
+export interface UpdatePdfAnnotationInput {
+  id: string;
+  color?: string;
+  opacity?: number;
+  payloadJson?: string;
+  bodyMd?: string;
+}
+
+export interface PdfBookmark {
+  id: string;
+  docId: string;
+  page: number;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface PdfDocument {
   id: string;
@@ -118,6 +169,26 @@ export const pdfApi = {
     invoke<PdfFolder>("pdf_move_folder", { id, parentId }),
 
   deleteFolder: (id: string) => invoke<void>("pdf_delete_folder", { id }),
+
+  listAnnotations: (docId: string) => invoke<PdfAnnotation[]>("pdf_list_annotations", { docId }),
+
+  createAnnotation: (input: CreatePdfAnnotationInput) =>
+    invoke<PdfAnnotation>("pdf_create_annotation", { input }),
+
+  updateAnnotation: (input: UpdatePdfAnnotationInput) =>
+    invoke<PdfAnnotation>("pdf_update_annotation", { input }),
+
+  deleteAnnotation: (id: string) => invoke<void>("pdf_delete_annotation", { id }),
+
+  listBookmarks: (docId: string) => invoke<PdfBookmark[]>("pdf_list_bookmarks", { docId }),
+
+  createBookmark: (docId: string, page: number, title?: string) =>
+    invoke<PdfBookmark>("pdf_create_bookmark", { docId, page, title: title ?? "" }),
+
+  updateBookmark: (id: string, title: string) =>
+    invoke<PdfBookmark>("pdf_update_bookmark", { id, title }),
+
+  deleteBookmark: (id: string) => invoke<void>("pdf_delete_bookmark", { id }),
 
   onImportProgress: (cb: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number }>("pdf://import-progress", (e) => cb(e.payload)),
